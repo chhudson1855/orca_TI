@@ -221,9 +221,11 @@ def main():
         print("\nRestoring initial values and disconnecting...")
         try:
             restore_snapshot(client, initial_snapshot)
+            client.execute({"name": "disconnect"})
         except Exception:
             pass
         client.close()
+
 
 if __name__ == "__main__":
     main()
