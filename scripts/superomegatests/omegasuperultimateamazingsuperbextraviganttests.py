@@ -8,49 +8,52 @@ CCXML_PATH = r"C:\Users\chhud\workspace_v12\tida-010992_robotic_hand_f28p65x_ax1
 # Key-value map: keyword -> (hex_address, data_type, description)
 # Supported types: "Uint16", "Int16", "Uint32", "Int32", "float32"
 MOTOR_VARS = {
-    "flagEnableRunAndIdentify": (0x0000AE80, "Uint16",  "WRITE 1 to run motor / 0 to stop"),
-    "flagRunIdentAndOnLine":    (0x0000AE81, "Uint16",  "READ status: 1 = motor control active"),
-    "flagEnableRestart":        (0x0000AE82, "Uint16",  "WRITE 1 to allow auto-restart after fault"),
-    "flagEnableAlignment":      (0x0000AE83, "Uint16",  "WRITE 1 to run rotor alignment"),
-    "flagEnableOffsetCalc":     (0x0000AE84, "Uint16",  "WRITE 1 to recalibrate current offsets"),
-    "flagClearFaults":          (0x0000AE8C, "Uint16",  "WRITE 1 to clear latched faults"),
-    "enableSpeedCtrl":          (0x0000AE8E, "Uint16",  "1 = speed loop enabled"),
-    "enableCurrentCtrl":        (0x0000AE8F, "Uint16",  "1 = current loop enabled"),
-    "flagInitializeDone":       (0x0000AE90, "Uint16",  "READ status: 1 = controller initialized"),
-    "faultMtrNow":              (0x0000AE93, "Uint16",  "READ fault bits right now (0 = no fault)"),
-    "faultMtrUse":              (0x0000AE94, "Uint16",  "READ latched fault bits that stopped motor"),
-    "motorState":               (0x0000AE99, "Int16",   "READ state machine enum"),
-    "operateMode":              (0x0000AE9B, "Int16",   "READ control mode enum"),
-    "ISRCount":                 (0x0000AEB6, "Uint32",  "READ control interrupt counter"),
-    "VdcBus_V":                 (0x0000AEB8, "float32", "READ DC bus voltage in volts"),
-    "I_A_phaseA":               (0x0000AEBA, "float32", "READ phase A current in amps"),
-    "I_A_phaseB":               (0x0000AEBC, "float32", "READ phase B current in amps"),
-    "I_A_phaseC":               (0x0000AEBE, "float32", "READ phase C current in amps"),
-    "Vabc_pu_phaseA":           (0x0000AED8, "float32", "READ phase A voltage command (pu)"),
-    "Vabc_pu_phaseB":           (0x0000AEDA, "float32", "READ phase B voltage command (pu)"),
-    "Vabc_pu_phaseC":           (0x0000AEDC, "float32", "READ phase C voltage command (pu)"),
-    "cmpValue_phaseA":          (0x0000AEDE, "Uint16",  "READ phase A PWM compare value"),
-    "cmpValue_phaseB":          (0x0000AEDF, "Uint16",  "READ phase B PWM compare value"),
-    "cmpValue_phaseC":          (0x0000AEE0, "Uint16",  "READ phase C PWM compare value"),
-    "flagEnablePwm":            (0x0000AEE7, "Uint16",  "READ PWM enable flag (do not force)"),
-    "direction":                (0x0000AEEA, "float32", "WRITE rotation direction (1.0 forward / -1.0 reverse)"),
-    "speedRef_Hz":              (0x0000AEEC, "float32", "WRITE target speed in Hz"),
-    "speed_int_Hz":             (0x0000AEEE, "float32", "READ ramped speed reference in Hz"),
-    "speed_Hz":                 (0x0000AEF0, "float32", "READ measured speed in Hz"),
-    "speedStart_Hz":            (0x0000AEF4, "float32", "WRITE speed threshold for startup"),
-    "speedFilter_Hz":           (0x0000AEFA, "float32", "READ filtered measured speed in Hz"),
-    "encNow":                   (0x0000AF04, "Int32",   "READ current encoder count"),
-    "angle_pu":                 (0x0000AF0A, "float32", "READ rotor angle (per-unit)"),
-    "accelerationMax_Hzps":     (0x0000AF0C, "float32", "WRITE max acceleration in Hz/s"),
-    "Is_A":                     (0x0000AF14, "float32", "READ total stator current magnitude (A)"),
-    "Vs_V":                     (0x0000AF16, "float32", "READ applied stator voltage magnitude (V)"),
-    "Id_set_A":                 (0x0000AF20, "float32", "WRITE d-axis current setpoint in amps"),
-    "Iq_set_A":                 (0x0000AF22, "float32", "WRITE q-axis (torque) current setpoint in amps"),
-    "IsRef_A":                  (0x0000AF26, "float32", "READ current reference from speed loop (A)"),
-    "alignCurrent_A":           (0x0000AF2E, "float32", "WRITE current used during alignment (A)"),
-    "startCurrent_A":           (0x0000AF30, "float32", "WRITE current used during startup (A)"),
-    "maxCurrent_A":             (0x0000AF32, "float32", "WRITE current limit in amps"),
-    "torque_Nm":                (0x0000AF36, "float32", "READ estimated torque in Nm"),
+    "flagEnableRunAndIdentify": (0x0000AF40, "Uint16",  "WRITE 1 to run motor / 0 to stop"),
+    "flagRunIdentAndOnLine":    (0x0000AF41, "Uint16",  "READ status: 1 = motor control active"),
+    "flagEnableRestart":        (0x0000AF42, "Uint16",  "WRITE 1 to allow auto-restart after fault"),
+    "flagEnableAlignment":      (0x0000AF43, "Uint16",  "WRITE 1 to run rotor alignment"),
+    "flagEnableOffsetCalc":     (0x0000AF44, "Uint16",  "WRITE 1 to recalibrate current offsets"),
+    "flagEnableFWC":            (0x0000AF48, "Uint16",  "1 = Field-Weakening Control enabled"),
+    "flagEnableMTPA":           (0x0000AF49, "Uint16",  "1 = MTPA enabled"),
+    "flagClearFaults":          (0x0000AF4C, "Uint16",  "WRITE 1 to clear latched faults"),
+    "enableSpeedCtrl":          (0x0000AF4E, "Uint16",  "1 = speed loop enabled"),
+    "enableCurrentCtrl":        (0x0000AF4F, "Uint16",  "1 = current loop enabled"),
+    "flagInitializeDone":       (0x0000AF50, "Uint16",  "READ status: 1 = controller initialized"),
+    "flagCmdRpmOrHz":           (0x0000AF51, "Uint16",  "0 = Hz, 1 = RPM"),
+    "faultMtrNow":              (0x0000AF53, "Uint16",  "READ fault bits right now (0 = no fault)"),
+    "faultMtrUse":              (0x0000AF54, "Uint16",  "READ latched fault bits that stopped motor"),
+    "motorState":               (0x0000AF59, "Int16",   "READ state machine enum"),
+    "operateMode":              (0x0000AF5B, "Int16",   "READ control mode enum"),
+    "ISRCount":                 (0x0000AF76, "Uint32",  "READ control interrupt counter"),
+    "VdcBus_V":                 (0x0000AF78, "float32", "READ DC bus voltage in volts"),
+    "I_A_phaseA":               (0x0000AF7A, "float32", "READ phase A current in amps"),
+    "I_A_phaseB":               (0x0000AF7C, "float32", "READ phase B current in amps"),
+    "I_A_phaseC":               (0x0000AF7E, "float32", "READ phase C current in amps"),
+    "Vabc_pu_phaseA":           (0x0000AF98, "float32", "READ phase A voltage command (pu)"),
+    "Vabc_pu_phaseB":           (0x0000AF9A, "float32", "READ phase B voltage command (pu)"),
+    "Vabc_pu_phaseC":           (0x0000AF9C, "float32", "READ phase C voltage command (pu)"),
+    "cmpValue_phaseA":          (0x0000AF9E, "Uint16",  "READ phase A PWM compare value"),
+    "cmpValue_phaseB":          (0x0000AF9F, "Uint16",  "READ phase B PWM compare value"),
+    "cmpValue_phaseC":          (0x0000AFA0, "Uint16",  "READ phase C PWM compare value"),
+    "flagEnablePwm":            (0x0000AFA7, "Uint16",  "READ PWM enable flag (do not force)"),
+    "direction":                (0x0000AFAA, "float32", "WRITE rotation direction (1.0 forward / -1.0 reverse)"),
+    "speedRef_Hz":              (0x0000AFAC, "float32", "WRITE target speed in Hz"),
+    "speed_int_Hz":             (0x0000AFAE, "float32", "READ ramped speed reference in Hz"),
+    "speed_Hz":                 (0x0000AFB0, "float32", "READ measured speed in Hz"),
+    "speedStart_Hz":            (0x0000AFB4, "float32", "WRITE speed threshold for startup"),
+    "speedFilter_Hz":           (0x0000AFBA, "float32", "READ filtered measured speed in Hz"),
+    "encNow":                   (0x0000AFC4, "Int32",   "READ current encoder count"),
+    "angle_pu":                 (0x0000AFCA, "float32", "READ rotor angle (per-unit)"),
+    "accelerationMax_Hzps":     (0x0000AFCC, "float32", "WRITE max acceleration in Hz/s"),
+    "Is_A":                     (0x0000AFD4, "float32", "READ total stator current magnitude (A)"),
+    "Vs_V":                     (0x0000AFD6, "float32", "READ applied stator voltage magnitude (V)"),
+    "Id_set_A":                 (0x0000AFE0, "float32", "WRITE d-axis current setpoint in amps"),
+    "Iq_set_A":                 (0x0000AFE2, "float32", "WRITE q-axis (torque) current setpoint in amps"),
+    "IsRef_A":                  (0x0000AFE6, "float32", "READ current reference from speed loop (A)"),
+    "alignCurrent_A":           (0x0000AFEE, "float32", "WRITE current used during alignment (A)"),
+    "startCurrent_A":           (0x0000AFF0, "float32", "WRITE current used during startup (A)"),
+    "maxCurrent_A":             (0x0000AFF2, "float32", "WRITE current limit in amps"),
+    "torque_Nm":                (0x0000AFF6, "float32", "READ estimated torque in Nm"),
 }
 
 def get_word_count(dtype):
@@ -118,13 +121,16 @@ def read_var(client, key):
 def write_var(client, key, val_str):
     addr, dtype, _ = MOTOR_VARS[key]
     words = encode_value(val_str, dtype)
-    client.execute({
-        "name": "writeData",
-        "page": 0,
-        "address": addr,
-        "values": words,
-        "typeSize": 16
-    })
+    for i, word in enumerate(words):
+        res = client.execute({
+            "name": "writeData",
+            "page": 0,
+            "address": addr + i,
+            "value": word,
+            "typeSize": 16
+        })
+        if res.get("status") != "OK":
+            print(f"  [Write Error] {key}: {res}")
 
 def capture_snapshot(client):
     snapshot = {}
@@ -153,14 +159,36 @@ def restore_snapshot(client, snapshot, target_key=None):
         })
         print(f"  Restored {key:<24} -> {decode_value(raw_words, dtype)}")
 
+
+CPU1_OUT = r"C:\Users\chhud\workspace_v12\tida-010992_robotic_hand_f28p65x_ax12_cpu1_TEST\CPU1_RAM\tida-010992_robotic_hand_f28p65x_ax12_cpu1_TEST.out"
+CPU2_OUT = r"C:\Users\chhud\workspace_v12\tida-010992_robotic_hand_f28p65x_ax12_cpu2_TEST\CPU2_RAM\tida-010992_robotic_hand_f28p65x_ax12_cpu2_TEST.out"
+
 def main():
-    client = DSSClient('localhost', 4444)
+    client = DSSClient('localhost', 4444)   # C28xx_CPU1
+    cpu2 = DSSClient('localhost', 4445)     # C28xx_CPU2
     client.open()
+    cpu2.open()
 
-    print(client.execute({"name": "connect"}))
-    print(client.execute({"name": "runAsynch"}))
+    conn1 = client.execute({"name": "connect"})
+    conn2 = cpu2.execute({"name": "connect"})
+    print("CPU1 connect:", conn1)
+    print("CPU2 connect:", conn2)
 
-    print("Connected to F28P65x over JTAG. Capturing initial RAM values...")
+    if conn1.get("status") != "OK" or conn2.get("status") != "OK":
+        print("Failed to connect to one or both cores. Exiting.")
+        client.close()
+        cpu2.close()
+        return
+
+    # Reset both cores, load compiled .out binaries, then run CPU1 followed by CPU2
+    print("CPU1 reset:", client.execute({"name": "reset"}))
+    print("CPU2 reset:", cpu2.execute({"name": "reset"}))
+    print("CPU1 load:", client.execute({"name": "loadProgram", "program": CPU1_OUT}))
+    print("CPU2 load:", cpu2.execute({"name": "loadProgram", "program": CPU2_OUT}))
+    print("CPU1 runAsynch:", client.execute({"name": "runAsynch"}))
+    print("CPU2 runAsynch:", cpu2.execute({"name": "runAsynch"}))
+
+    print("Connected to F28P65x (CPU1 + CPU2) over JTAG. Capturing initial RAM values...")
     initial_snapshot = capture_snapshot(client)
     print_help()
 
