@@ -53,15 +53,6 @@ $mode = $configuration.CreateElement('property')
 $mode.SetAttribute('Type', 'choicelist')
 $mode.SetAttribute('Value', '4')
 $mode.SetAttribute('id', 'SWD Mode Settings')
-$choice = $configuration.CreateElement('choice')
-$choice.SetAttribute('Name', 'cJTAG (1149.7) 2-pin advanced modes')
-$choice.SetAttribute('value', 'enable')
-$scan = $configuration.CreateElement('property')
-$scan.SetAttribute('Type', 'choicelist')
-$scan.SetAttribute('Value', '0')
-$scan.SetAttribute('id', 'Target Scan Format')
-[void]$choice.AppendChild($scan)
-[void]$mode.AppendChild($choice)
 [void]$connection.InsertBefore($mode, $connection.SelectSingleNode('platform'))
 $runtimeConfig = Join-Path $RuntimeDirectory 'target-cjtag.ccxml'
 $configuration.Save($runtimeConfig)
@@ -74,7 +65,7 @@ if ($PrepareOnly) {
 if (Get-NetTCPConnection -LocalPort $Port,($Port + 1) -State Listen -ErrorAction SilentlyContinue) {
     throw "Port $Port or $($Port + 1) is already in use."
 }
-$env:SCRPITING_ROOT = Join-Path $CcsRoot 'ccs_base\scripting'
+$env:SCRIPTING_ROOT = Join-Path $CcsRoot 'ccs_base\scripting'
 $serverScript = Join-Path $RuntimeDirectory 'ti_server.js'
 $workspace = Join-Path $RuntimeDirectory 'workspace'
 $trace = Join-Path $RuntimeDirectory 'server.xml'
