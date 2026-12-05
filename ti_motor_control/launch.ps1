@@ -1,7 +1,10 @@
 [CmdletBinding()]
 param(
     [ValidateSet('menu', 'check', 'boot', 'operate', 'easy', 'stop')]
-    [string]$Action = 'menu'
+    [string]$Action = 'menu',
+    [ValidateSet('M1', 'M2')]
+    [string]$Motor = 'M1',
+    [switch]$M2MovedFromM1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,9 +17,16 @@ $serverScript = Join-Path $packageRoot 'scripts\superomegatests\start_ti_server.
 $benchScript = Join-Path $packageRoot 'scripts\superomegatests\ram_test\bench_ram.py'
 $imageCheck = Join-Path $packageRoot 'scripts\superomegatests\ram_test\check_images.py'
 $ccxml = Join-Path $packageRoot 'build\ti-bringup\target-cjtag.ccxml'
+$ramDirectory = Join-Path $packageRoot 'build\ti-ram'
+$runtimeIdentity = $packageRoot
+if ($M2MovedFromM1) {
+    $Motor = 'M2'
+    $ramDirectory = Join-Path $packageRoot 'build\ti-ram-m2-moved'
+    $runtimeIdentity = "$packageRoot|m2-moved-from-m1"
+}
 $pathHash = [System.Security.Cryptography.SHA256]::Create()
 try {
-    $hashBytes = $pathHash.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($packageRoot.ToLowerInvariant()))
+    $hashBytes = $pathHash.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($runtimeIdentity.ToLowerInvariant()))
     $runtimeKey = ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').Substring(0, 12)
 } finally { $pathHash.Dispose() }
 $runtime = Join-Path $env:TEMP ('orca-ti-control-' + $runtimeKey)
@@ -48,7 +58,8 @@ function Test-Setup {
     if (-not (Test-Path -LiteralPath $dss -PathType Leaf)) {
         throw "DSS was not found at $dss. Update CcsRoot in settings.json."
     }
-    & $script:pythonCommand @script:pythonArgs -u $imageCheck
+    if ($M2MovedFromM1) { Write-Host 'RAM profile: original M1 motor and encoder on M2 (1 Hz initial target).' }
+    & $script:pythonCommand @script:pythonArgs -u $imageCheck $ramDirectory
     if ($LASTEXITCODE -ne 0) { throw 'RAM image validation failed.' }
     & $serverScript -Ccxml $ccxml -CcsRoot $ccsRoot -Port $port -RuntimeDirectory $runtime -PrepareOnly
     Write-Host "Runtime logs: $runtime"
@@ -59,12 +70,12 @@ function Stop-Server {
     & $serverScript -Stop -RuntimeDirectory $runtime
 }
 
-function Start-ControlSession([string]$Mode) {
+function Start-ControlSession([string]$Mode, [string]$SelectedMotor) {
     Find-Python
     Write-Host 'Initialization briefly enables PWM on all six channels for current-offset calibration.'
-    Write-Host 'Use the documented Leadshine setup and 0.3 A M1 profile.'
+    Write-Host "Use the documented Leadshine setup and 0.3 A $SelectedMotor profile."
     try {
-        & $script:pythonCommand @script:pythonArgs -u $benchScript $Mode --port $port
+        & $script:pythonCommand @script:pythonArgs -u $benchScript $Mode --port $port --motor $SelectedMotor --directory $ramDirectory
         if ($LASTEXITCODE -ne 0) {
             throw 'Control session failed. If communication was lost, switch off motor supply power and follow README.md.'
         }
@@ -83,16 +94,16 @@ function Invoke-Operation([string]$SelectedAction) {
             Write-Host 'CPU1 will run to its RAM staging gate. Both cores finish halted.'
             & $serverScript -Ccxml $ccxml -CcsRoot $ccsRoot -Port $port -RuntimeDirectory $runtime
             try {
-                & $script:pythonCommand @script:pythonArgs -u $benchScript stage --port $port
+                & $script:pythonCommand @script:pythonArgs -u $benchScript stage --port $port --directory $ramDirectory
                 if ($LASTEXITCODE -ne 0) { throw 'RAM staging failed. See the runtime logs and README.md.' }
             } catch {
                 Stop-Server
                 throw
             }
-            Write-Host 'RAM staging passed. Choose 6 for Easy Controls or 3 for the command prompt.'
+            Write-Host "RAM staging passed. Choose 6 for Easy Controls or 3 for the $Motor command prompt."
         }
-        'operate' { Start-ControlSession 'controls' }
-        'easy' { Start-ControlSession 'easy' }
+        'operate' { Start-ControlSession 'controls' $Motor }
+        'easy' { Start-ControlSession 'easy' $Motor }
         'stop' {
             Write-Host 'Finish motor control with exit before stopping the server. Use the bench supply stop if communication is lost.'
             Stop-Server
@@ -107,13 +118,14 @@ try {
     }
     while ($true) {
         Write-Host ''
-        Write-Host 'TI motor control'
+        Write-Host "TI motor control (Selected motor: $Motor)"
         Write-Host '1  Check files and software'
         Write-Host '2  Boot RAM and verify both cores'
-        Write-Host '3  Operate M1'
+        Write-Host "3  Operate $Motor"
         Write-Host '4  Stop the server'
         Write-Host '5  Show operating instructions'
-        Write-Host '6  Easy Controls for M1'
+        Write-Host "6  Easy Controls for $Motor"
+        if (!$M2MovedFromM1) { Write-Host '7  Select motor (M1 / M2)' }
         Write-Host 'Q  Quit'
         $selection = Read-Host 'Select'
         if ($selection -eq 'q') {
@@ -122,13 +134,26 @@ try {
         }
         try {
             switch ($selection) {
-                '1' { Invoke-Operation 'check' }
+                '1' {
+                    Clear-Host
+                    Invoke-Operation 'check'
+                }
                 '2' { Invoke-Operation 'boot' }
                 '3' { Invoke-Operation 'operate' }
                 '4' { Invoke-Operation 'stop' }
                 '5' { Get-Content -LiteralPath (Join-Path $packageRoot 'README.md') }
                 '6' { Invoke-Operation 'easy' }
-                default { Write-Host 'Select 1 through 6 or Q.' }
+                '7' {
+                    if ($M2MovedFromM1) {
+                        Write-Host 'This launcher selects M2 for the moved assembly. Use motor_control.bat to choose either motor.'
+                        break
+                    }
+                    $choice = (Read-Host 'Select motor [1 = M1, 2 = M2]').Trim().ToUpperInvariant()
+                    if ($choice -in @('1', 'M1')) { $Motor = 'M1' }
+                    elseif ($choice -in @('2', 'M2')) { $Motor = 'M2' }
+                    else { Write-Host 'Enter 1 (M1) or 2 (M2).' }
+                }
+                default { Write-Host 'Select a listed option or Q.' }
             }
         } catch {
             Write-Host $_.Exception.Message -ForegroundColor Red

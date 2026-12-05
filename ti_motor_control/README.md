@@ -2,7 +2,7 @@
 
 Copy this entire folder to a Windows PC, extract it if it arrived as a ZIP,
 and open `motor_control.bat`. The menu starts the TI debug server, uploads
-the bundled RAM programs, verifies them, and opens the M1 control prompt.
+the bundled RAM programs, verifies them, and opens the selected motor's control prompt.
 Firmware executes from RAM for this procedure. Logic-power loss discards the
 session, so repeat Boot RAM after a power cycle.
 
@@ -87,34 +87,71 @@ The server remains available for the Operate action.
 If staging fails, record the error and follow recovery. Proceed to Operate
 after staging succeeds in the same logic-power session.
 
-## Easy Controls for M1
+## Easy Controls for M1 or M2
 
-After **2 — Boot RAM** succeeds, choose **6 — Easy Controls for M1** when the
-powered setup is ready. Initialization briefly enables PWM on all six channels
-for current-offset calibration. The menu opens once both cores initialize.
+Use **7 — Select motor** to choose M1 or M2. After **2 — Boot RAM** succeeds,
+choose **6 — Easy Controls** for the selected channel when the powered setup
+is ready. Initialization briefly enables PWM on all six channels for
+current-offset calibration. The menu opens once both cores initialize.
+
+Confirm the selected channel's encoder offset matches the connected motor
+and encoder assembly. The bundled M1 and M2 offsets differ. If you move a
+motor between the two channels, confirm the pairing before starting it.
+
+### Use the motor and encoder moved from M1 to M2
+
+Open `motor_control_m2_moved.bat` for the bench setup verified on December 4,
+2026. This launcher selects M2 and loads the separate RAM images that apply
+the tested assembly's encoder offset on M2. The target starts at 1 Hz after
+each RAM boot, with a 0.3 A current limit. Use it when the original M1 motor
+and encoder moved together with the same phase order.
+
+Choose **2 — Boot RAM**, then **6 — Easy Controls for M2**. Verify the initial
+target is **1 Hz** before pressing **1 — Start**. Use `motor_control.bat` for
+the original axis calibrations and the standard M1/M2 selector.
 
 | Key | Action |
 | --- | --- |
-| `1` | Start M1 at the displayed speed target. |
+| `1` | Start the selected motor at the displayed speed target. |
 | `2` | Request a stop and verify that the controller reports inactive. |
 | `3` | Enter a speed in electrical Hz and see the target read back. Press Enter to keep the current target. |
 | `4` | Show run state, target, ramped and measured speeds, current demand and limit, bus voltage and faults. |
-| `Q` | Stop M1, restore the session's original settings and return to the BAT menu. |
+| `Q` | Stop the selected motor, restore the session's original settings and return to the BAT menu. |
 
 Each choice takes effect when you press Enter. Use the bench supply stop if
 communication drops during motion.
+
+After a stop, this firmware counts down about ten seconds before it can run
+again. Easy Controls, the command prompt and the Python API reject Start
+during the delay. Press Start again after the delay expires.
 
 ### Check speed tracking
 
 Use **4** during a controlled run to compare target, ramped, measured and
 filtered speed. An idle reading after **2** shows the stopped state. The ramped
 value is the reference used by the speed controller. This Leadshine profile
-sets the nominal minimum frequency to 5 Hz. A 2 Hz setting can read back
-correctly even though tracking at that speed is unverified.
+sets the nominal minimum frequency to 5 Hz. With its configured one pole
+pair, 5 electrical Hz corresponds to 300 shaft RPM if the motor tracks the
+reference. Tracking at 1–3 Hz is unverified.
 
 If the ramped value approaches the target but measured speed differs, check
 current demand against its limit and record the faults. If measured speed jumps
 or reverses unexpectedly, stop the run and save the readings for diagnosis.
+
+Fault `0x1000` means encoder feedback was unavailable. The firmware holds
+the last accepted readings across rejected frames. Repeated bad frames stop
+the affected motor. A missing or misaligned SPI frame can invalidate both
+motors on the shared bus and requires reinitializing the board before another
+run. If the fault returns, inspect the encoder wiring and feedback before
+starting again.
+
+When `0x1000` appears, use **4** before exiting the session to capture the
+encoder details. A **SPI framing fault** of 1 means the shared bus lost frame
+alignment. **Feedback lost during run** of 1 means the controller saw a
+continuous streak of rejected frames while active. The CRC error counter
+starts at zero at boot and wraps after 65,535. Compare readings to see
+whether errors are accumulating.
+Changing speed with **3** updates the current run. Use **1** to start from idle.
 
 ## Initialize the drives and open the M1 prompt
 
@@ -147,6 +184,7 @@ Enter a function followed by its arguments, one command per line.
 | `get_current`, `get_current_limit` | Read measured stator current or the configured current limit in amps. |
 | `set_current_limit 0.3` | Set the current limit in amps. Use the matching motor profile. |
 | `get_status` | Read initialization, run request, active state, faults, voltage and interrupt count. |
+| `get_encoder_status` | Read the MT6826S framing and feedback flags, rejected-frame streak, and CRC count on the prepared RAM build. |
 | `get VdcBus_V`, `set speedRef_Hz 15.0` | Read a named firmware field or write a supported setting. |
 | `start`, `stop` | Set or clear the run request. Start checks initialization and faults. Stop checks that the controller reports inactive. |
 | `reset speedRef_Hz`, `reset` | Restore a setting or stop and restore the settings captured when the prompt opened. |
@@ -357,6 +395,7 @@ installations and should update `settings.json` for that PC.
 | `scripts/superomegatests` | The tested DSS client, server and motor CLI. |
 | `scripts/superomegatests/ram_test` | RAM uploader, validator, builder and linker layout. |
 | `build/ti-ram` | Exact RAM executables, symbols, maps, hashes and build logs. |
+| `build/ti-ram-m2-moved` | Verified RAM executables and hashes for the original M1 motor and encoder plugged into M2. |
 | `build/ti-bringup/target-cjtag.ccxml` | F28P650DK9 XDS110 target configuration. |
 | `build/ti-bringup/firmware-sources.zip` | Prepared source projects and generated configuration for review or rebuild. |
 | `tests` | Offline tests for the motor API, CLI, DSS protocol and RAM staging. |
@@ -372,15 +411,26 @@ python scripts/superomegatests/ram_test/check_images.py
 An optional rebuild needs the TI C2000 25.11.1.LTS compiler. The builder accepts
 an alternate compiler directory through `--compiler` and reconstructs include
 paths after extraction. Rebuilding replaces the generated RAM outputs in this
-folder, so preserve a copy of the delivered kit for comparison.
+folder by default. Pass `--output` with a separate directory to keep a build
+for comparison.
 
 ```bat
 python scripts/superomegatests/ram_test/build_ram.py --compiler "C:\ti\ccs2101\ccs\tools\compiler\ti-cgt-c2000_25.11.1.LTS"
 ```
 
+Rebuild the moved-assembly profile separately with:
+
+```bat
+python scripts/superomegatests/ram_test/build_ram.py --m2-moved-from-m1
+```
+
 ## Bench record
 
-December 1, 2026 used both bundled RAM images with successful on-target
+The December 4 speed and encoder changes were rebuilt and checked offline.
+The updated RAM images still need a bench test for sustained speed tracking
+and encoder feedback on the connected hardware.
+
+December 1, 2026 used the earlier RAM images with successful on-target
 verification. All 43 CLI fields resolved from debug symbols. Both cores
 completed calibration, initialization and interrupt checks. M1 reported 23.97 V,
 a 0.3 A limit and zero faults. The reference changed from 5 to 15 Hz and read

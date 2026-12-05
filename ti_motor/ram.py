@@ -2,12 +2,13 @@
 
 import argparse
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 import struct
 import time
 
 from ._dss import DSSClient
 from ._ram_images import ENTRY, OUT, check_pair
-from .controller import MotorController, _command, _connect
+from .controller import SUPPORTED_MOTORS, MotorController, _command, _connect
 
 
 def _connect_halted(stack, port):
@@ -38,7 +39,7 @@ def upload(client, core, image):
         _command(client, "writeDataArray", page=0, address=address, typeSize=16, values=values)
     # TI's ordinary program-load hook resets the target. Writing only checked RAM
     # segments allows CPU1 to retain ownership configuration during the CPU2 upload.
-    return _command(client, "prepareRamEntry", program=str(path), entry=ENTRY[core], gate=core == "cpu1")
+    return _command(client, "prepareRamEntry", program=str(Path(path).resolve()), entry=ENTRY[core], gate=core == "cpu1")
 
 
 def stage(cpu1, cpu2, images):
@@ -55,10 +56,10 @@ def stage(cpu1, cpu2, images):
     print("Both RAM images verified on target. Both cores halted before drive initialization.")
 
 
-def _initialize(cpu1, cpu2, images):
+def _initialize(cpu1, cpu2, images, *, motor="M1"):
     # Recheck identity and state on continuation; a reset or power cycle invalidates staging.
-    motor = MotorController(cpu1, images["cpu1"][0])
-    _command(cpu2, "verifyProgram", program=str(images["cpu2"][0]))
+    controller = MotorController(cpu1, images["cpu1"][0], motor=motor)
+    _command(cpu2, "verifyProgram", program=str(Path(images["cpu2"][0]).resolve()))
     state = _command(cpu1, "ramStartupState", core="cpu1")
     pc1 = _command(cpu1, "inspect")["pc"]
     pc2 = _command(cpu2, "inspect")["pc"]
@@ -79,36 +80,36 @@ def _initialize(cpu1, cpu2, images):
     deadline = time.monotonic() + 90
     while True:
         other = _command(cpu2, "ramStartupState", core="cpu2")
-        if other["initialized"] == 1 and motor.get("flagInitializeDone") == 1:
+        if other["initialized"] == 1 and controller.get("flagInitializeDone") == 1:
             break
         if time.monotonic() >= deadline:
             raise RuntimeError("Both cores did not finish offset calibration and initialization")
         time.sleep(0.25)
-    first = motor.get("ISRCount")
+    first = controller.get("ISRCount")
     time.sleep(0.25)
-    second = motor.get("ISRCount")
+    second = controller.get("ISRCount")
     if first == second or other["isr"] == _command(cpu2, "ramStartupState", core="cpu2")["isr"]:
         raise RuntimeError("Expected interrupt counters to advance on both cores")
-    values = {key: motor.get(key) for key in
+    values = {key: controller.get(key) for key in
               ("flagEnableRunAndIdentify", "faultMtrNow", "faultMtrUse", "VdcBus_V", "maxCurrent_A")}
-    print(f"M1 ISR {first} -> {second}. Idle readings: {values}", flush=True)
+    print(f"{controller.motor} ISR {first} -> {second}. Idle readings: {values}", flush=True)
     if any(values[key] != 0 for key in ("flagEnableRunAndIdentify", "faultMtrNow", "faultMtrUse")):
-        raise RuntimeError("M1 must be stopped and fault-free before control")
+        raise RuntimeError(f"{controller.motor} must be stopped and fault-free before control")
     if not (0 < values["maxCurrent_A"] <= 0.30001):
-        raise RuntimeError("M1 current limit is outside the prepared profile")
-    return motor
+        raise RuntimeError(f"{controller.motor} current limit is outside the prepared profile")
+    return controller
 
 
 @contextmanager
-def open_ram_motor(*, directory=OUT, port=4444, restore_settings=False):
+def open_ram_motor(*, directory=OUT, port=4444, restore_settings=False, motor="M1"):
     """Initialize a staged session and hold both core connections until exit."""
     images = check_pair(directory)
     with ExitStack() as stack:
         cpu1 = _connect_halted(stack, port)
         cpu2 = _connect_halted(stack, port + 1)
-        motor = _initialize(cpu1, cpu2, images)
-        with motor._session(restore_settings=restore_settings):
-            yield motor
+        controller = _initialize(cpu1, cpu2, images, motor=motor)
+        with controller._session(restore_settings=restore_settings):
+            yield controller
 
 
 def main():
@@ -118,10 +119,12 @@ def main():
     parser.add_argument("action", choices=["stage", "controls", "easy"])
     parser.add_argument("--port", type=int, default=4444)
     parser.add_argument("--directory", default=OUT)
+    parser.add_argument("--motor", type=str.upper, choices=SUPPORTED_MOTORS, default="M1")
     args = parser.parse_args()
     if args.action != "stage":
         console = run_easy_controls if args.action == "easy" else run_console
-        with open_ram_motor(directory=args.directory, port=args.port, restore_settings=True) as motor:
+        with open_ram_motor(directory=args.directory, port=args.port,
+                            restore_settings=True, motor=args.motor) as motor:
             console(motor)
     else:
         images = check_pair(args.directory)

@@ -72,15 +72,18 @@ server.addHandlers({
     },
     resolveAddresses: function(session, command) {
         try {
+            var motor = command.motor || "M1";
+            if (motor !== "M1" && motor !== "M2") throw "Unsupported motor " + motor;
+            var prefix = "motorVars_" + motor + ".";
             var fields = {};
             for (var key in command.fields) {
-                var expression = "motorVars_M1." + command.fields[key];
+                var expression = prefix + command.fields[key];
                 fields[key] = {
                     address: Number(session.expression.evaluate("(unsigned long)&(" + expression + ")")),
                     words: Number(session.expression.evaluate("sizeof(" + expression + ")"))
                 };
             }
-            return {status: "OK", fields: fields};
+            return {status: "OK", motor: motor, fields: fields};
         } catch (error) {
             return {status: "FAIL", message: String(error)};
         }

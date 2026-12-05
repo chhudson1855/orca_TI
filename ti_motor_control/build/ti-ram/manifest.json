@@ -4,14 +4,14 @@
     "cpu1": {
       "file": "cpu1/cpu1-ram.out",
       "entry": 40960,
-      "load_segments": 12,
-      "sha256": "5e78189e5ca2c10a2772e383162b33e4a915bc6b66481e94998b91e8e405ac49"
+      "load_segments": 13,
+      "sha256": "debab823655ba4d74c0d79d5d5aa1885980e64bdf8055ad2fdce9cb3bb6d120e"
     },
     "cpu2": {
       "file": "cpu2/cpu2-ram.out",
       "entry": 0,
-      "load_segments": 9,
-      "sha256": "f970621f112a8320f7966735ffaf48518402e3b6ffff89c78f890bda76de8be7"
+      "load_segments": 10,
+      "sha256": "e675c5420851c79236dbc7715be821139b5a6db500820e783c89cb2652feb08c"
     }
   }
 }

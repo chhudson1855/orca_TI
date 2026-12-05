@@ -11,6 +11,9 @@ from ._dss import DSSClient
 
 LOGGER = logging.getLogger(__name__)
 RUN_REQUEST = "flagEnableRunAndIdentify"
+ENCODER_FEEDBACK_FAULT = 0x1000
+MONITOR_TICK_SECONDS = 0.005
+SUPPORTED_MOTORS = ("M1", "M2")
 MOTOR_FIELDS_INFO = {
     "flagEnableRunAndIdentify": ("Uint16",  "WRITE 1 to run motor / 0 to stop"),
     "flagRunIdentAndOnLine":    ("Uint16",  "READ status: 1 = motor control active"),
@@ -24,6 +27,7 @@ MOTOR_FIELDS_INFO = {
     "faultMtrNow":              ("Uint16",  "READ fault bits right now (0 = no fault)"),
     "faultMtrUse":              ("Uint16",  "READ latched fault bits that stopped motor"),
     "motorState":               ("Int16",   "READ state machine enum"),
+    "stopWaitTimeCnt":          ("Uint16",  "READ remaining restart delay in 5 ms ticks"),
     "operateMode":              ("Int16",   "READ control mode enum"),
     "ISRCount":                 ("Uint32",  "READ control interrupt counter"),
     "VdcBus_V":                 ("float32", "READ DC bus voltage in volts"),
@@ -78,6 +82,13 @@ WRITABLE_KEYS = {
 
 FIELD_FORMATS = {"Uint16": "H", "Int16": "h", "Uint32": "I", "Int32": "i", "float32": "f"}
 BOOLEAN_SETTINGS = {key for key in WRITABLE_KEYS if key.startswith(("flag", "enable"))}
+ENCODER_STATUS_FIELDS = {
+    "has_valid_sample": "encFirstCycle",
+    "spi_framing_fault": "MT6826S_M1_Handle->spiFault",
+    "feedback_lost_while_running": "MT6826S_M1_Handle->feedbackLost",
+    "consecutive_rejected_frames": "MT6826S_M1_Handle->invalidFrames",
+    "crc_errors": "MT6826S_M1_Handle->crcErrorCnt",
+}
 
 
 def _command(client, name, **fields):
@@ -107,14 +118,22 @@ def _encode(value, dtype):
         raise ValueError(f"Invalid {dtype} value {value!r}") from error
 
 
-class MotorController:
-    """Access M1 on a verified F28P65x DSS session. Use connect() or open_ram_motor()."""
+def _normalize_motor(motor):
+    name = str(motor).strip().upper()
+    if name not in SUPPORTED_MOTORS:
+        raise ValueError(f"Unsupported motor {motor!r}. Choose one of {', '.join(SUPPORTED_MOTORS)}.")
+    return name
 
-    def __init__(self, client, program):
+
+class MotorController:
+    """Access a CPU1 motor on a verified F28P65x DSS session. Use connect() or open_ram_motor()."""
+
+    def __init__(self, client, program, *, motor="M1"):
         self._client = client
         self._run_requested = False
+        self.motor = _normalize_motor(motor)
         _command(client, "verifyProgram", program=str(Path(program).resolve()))
-        fields = _command(client, "resolveAddresses", fields=MOTOR_FIELDS)["fields"]
+        fields = self._resolve_fields(MOTOR_FIELDS)
         self._fields = {}
         self._startup_settings = {}
         for key, (dtype, description) in MOTOR_FIELDS_INFO.items():
@@ -123,19 +142,31 @@ class MotorController:
                 raise RuntimeError(f"Firmware type size differs for {key}")
             self._fields[key] = (field["address"], dtype, description)
 
+    def _resolve_fields(self, fields):
+        request = {"fields": fields}
+        if self.motor != "M1":
+            request["motor"] = self.motor
+        response = _command(self._client, "resolveAddresses", **request)
+        if self.motor != "M1" and response.get("motor") != self.motor:
+            raise RuntimeError(
+                f"Debug server did not confirm {self.motor} symbol resolution. "
+                "Stop the server and run Boot RAM again."
+            )
+        return response["fields"]
+
     @classmethod
     @contextmanager
-    def connect(cls, program, *, host="127.0.0.1", port=4444, resume=False, restore_settings=False):
+    def connect(cls, program, *, host="127.0.0.1", port=4444, resume=False, restore_settings=False, motor="M1"):
         """Open a control session for an already initialized CPU1 image."""
         client = DSSClient(host, port)
         try:
             _connect(client)
-            motor = cls(client, program)
-            with motor._session(restore_settings=restore_settings):
+            controller = cls(client, program, motor=motor)
+            with controller._session(restore_settings=restore_settings):
                 if resume:
-                    motor._run_requested = motor.get(RUN_REQUEST) != 0
+                    controller._run_requested = controller.get(RUN_REQUEST) != 0
                     _command(client, "runAsynch")
-                yield motor
+                yield controller
         finally:
             client.close()
 
@@ -178,6 +209,9 @@ class MotorController:
 
     def _read_bytes(self, name):
         address, dtype, _ = self._field(name)
+        return self._read_memory(address, dtype)
+
+    def _read_memory(self, address, dtype):
         byte_count = struct.calcsize(FIELD_FORMATS[dtype])
         reply = _command(self._client, "readData", page=0, address=address,
                          numValues=1, typeSize=8 * byte_count)
@@ -250,13 +284,30 @@ class MotorController:
                 "faultMtrNow", "faultMtrUse", "VdcBus_V", "ISRCount")
         return {key: self.get(key) for key in keys}
 
+    def get_encoder_status(self):
+        """Read MT6826S fault flags and counters from an initialized RAM build."""
+        fields = self._resolve_fields(ENCODER_STATUS_FIELDS)
+        values = {}
+        for key in ENCODER_STATUS_FIELDS:
+            field = fields[key]
+            if field["words"] != 1:
+                raise RuntimeError(f"Firmware type size differs for encoder field {key}")
+            values[key] = int.from_bytes(self._read_memory(field["address"], "Uint16"), "little")
+        return values
+
     def start(self):
         """Request motion using the current velocity reference."""
         if self.get("flagInitializeDone") != 1:
             raise RuntimeError("Motor controller is not initialized")
         faults = (self.get("faultMtrNow"), self.get("faultMtrUse"))
+        if (faults[0] | faults[1]) & ENCODER_FEEDBACK_FAULT:
+            raise ValueError("Cannot start with an encoder feedback fault (0x1000)")
         if any(faults):
             raise ValueError(f"Cannot start with current/active faults {faults}")
+        wait_ticks = self.get("stopWaitTimeCnt")
+        if wait_ticks:
+            raise ValueError(f"Restart delay has about {wait_ticks * MONITOR_TICK_SECONDS:.1f} s left. "
+                             "Try Start again after the delay.")
         self._run_requested = True
         self._write_bytes(RUN_REQUEST, b"\x01\x00")
 
@@ -266,7 +317,7 @@ class MotorController:
         deadline = time.monotonic() + 1.0
         while self.get("flagRunIdentAndOnLine"):
             if time.monotonic() >= deadline:
-                raise RuntimeError("M1 still reports active after the stop request. Switch off motor supply power.")
+                raise RuntimeError(f"{self.motor} still reports active after the stop request. Switch off motor supply power.")
             time.sleep(0.02)
         self._run_requested = False
 

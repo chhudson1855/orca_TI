@@ -6,7 +6,14 @@ import json
 import os
 import shlex
 
-from .controller import MOTOR_FIELDS_INFO, RUN_REQUEST, MotorController
+from .controller import (
+    ENCODER_FEEDBACK_FAULT,
+    MONITOR_TICK_SECONDS,
+    MOTOR_FIELDS_INFO,
+    RUN_REQUEST,
+    SUPPORTED_MOTORS,
+    MotorController,
+)
 from .ram import open_ram_motor
 
 COMMANDS = {
@@ -20,6 +27,7 @@ COMMANDS = {
     "get_current_limit": "get_current_limit",
     "set_current_limit": "set_current_limit AMPS",
     "get_status": "get_status",
+    "get_encoder_status": "get_encoder_status",
     "start": "start",
     "stop": "stop",
     "reset": "reset [FIELD]",
@@ -58,10 +66,11 @@ def _display(result):
 
 
 def run_console(motor):
-    print("Motor ready. Type help for commands, stop to stop M1, or exit to finish.")
+    label = getattr(motor, "motor", "M1")
+    print(f"{label} ready. Type help for commands, stop to stop {label}, or exit to finish.")
     while True:
         try:
-            line = input("ti-motor> ")
+            line = input(f"ti-motor ({label})> ")
         except EOFError:
             return
         try:
@@ -92,8 +101,9 @@ def run_console(motor):
 
 
 def run_easy_controls(motor):
-    """Operate M1 using the same session and commands as the motor console."""
-    print("\nM1 Easy Controls")
+    """Operate the selected motor using the same session and commands as the motor console."""
+    label = getattr(motor, "motor", "M1")
+    print(f"\n{label} Easy Controls")
     print(f"Target speed {motor.get_velocity_target():g} Hz")
     print("1  Start")
     print("2  Stop")
@@ -102,7 +112,7 @@ def run_easy_controls(motor):
     print("Q  Stop and exit")
     while True:
         try:
-            action = input("M1 [1 Start / 2 Stop / 3 Speed / 4 Status / Q]> ").strip().lower()
+            action = input(f"{label} [1 Start / 2 Stop / 3 Speed / 4 Status / Q]> ").strip().lower()
             if action == "q":
                 return
             if action == "1":
@@ -133,8 +143,23 @@ def run_easy_controls(motor):
                 demand = motor.get("IsRef_A")
                 limit = motor.get_current_limit()
                 print(f"Current (A)  measured {current:.3f}, demand {demand:.3f}, limit {limit:g}")
-                print(f"DC bus {status['VdcBus_V']:.2f} V, controller state {motor.get('motorState')}")
+                print(f"DC bus {status['VdcBus_V']:.2f} V, controller state {motor.get('motorState')}, "
+                      f"encoder count {motor.get_position('counts')}")
                 print(f"Faults now 0x{status['faultMtrNow']:04X}, active 0x{status['faultMtrUse']:04X}")
+                if (status["faultMtrNow"] | status["faultMtrUse"]) & ENCODER_FEEDBACK_FAULT:
+                    print("Encoder feedback fault (0x1000)")
+                    try:
+                        encoder = motor.get_encoder_status()
+                    except RuntimeError as error:
+                        print(f"Encoder details unavailable. {error}")
+                    else:
+                        print(f"Encoder SPI framing fault {encoder['spi_framing_fault']}, "
+                              f"feedback lost during run {encoder['feedback_lost_while_running']}, "
+                              f"valid sample seen {encoder['has_valid_sample']}")
+                        print(f"Encoder rejected frames in a row {encoder['consecutive_rejected_frames']}, "
+                              f"CRC error counter {encoder['crc_errors']}")
+                delay = motor.get("stopWaitTimeCnt") * MONITOR_TICK_SECONDS
+                print(f"Restart delay remaining {delay:.1f} s")
             else:
                 print("Choose 1, 2, 3, 4, or Q.")
         except EOFError:
@@ -150,9 +175,11 @@ def main(argv=None):
     target.add_argument("--program", help="Matching executable for an initialized CPU1")
     target.add_argument("--ram-dir", help="RAM image directory after Boot RAM succeeds")
     parser.add_argument("--port", type=int, default=4444)
+    parser.add_argument("--motor", type=str.upper, choices=SUPPORTED_MOTORS, default="M1",
+                        help="Motor channel on CPU1 (M1 or M2)")
     parser.add_argument("--resume", action="store_true", help="Resume verified CPU1 when using --program")
     parser.add_argument("--interactive", action="store_true", help="Stay at the prompt after the initial call")
-    parser.add_argument("--easy", action="store_true", help="Open the numbered M1 controls")
+    parser.add_argument("--easy", action="store_true", help="Open the numbered motor controls")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="Motor function and positional parameters")
     args = parser.parse_args(argv)
     if args.ram_dir and args.resume:
@@ -168,11 +195,13 @@ def main(argv=None):
             parser.error(str(error))
         name, parameters = call
         if not interactive and (name == "start" or (name == "set" and parameters[0] == RUN_REQUEST)):
-            parser.error("Use --interactive so the session stays open for a run request, or use stop to stop M1")
+            parser.error(f"Use --interactive so the session stays open for a run request, or use stop to stop {args.motor}")
 
-    session = (open_ram_motor(directory=args.ram_dir, port=args.port, restore_settings=interactive)
+    extra = {"motor": args.motor} if args.motor != "M1" else {}
+    session = (open_ram_motor(directory=args.ram_dir, port=args.port, restore_settings=interactive, **extra)
                if args.ram_dir else
-               MotorController.connect(args.program, port=args.port, resume=args.resume, restore_settings=interactive))
+               MotorController.connect(args.program, port=args.port, resume=args.resume,
+                                       restore_settings=interactive, **extra))
     with session as motor:
         if call is not None:
             _display(_invoke(motor, *call))

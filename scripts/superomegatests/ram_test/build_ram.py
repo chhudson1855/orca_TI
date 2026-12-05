@@ -9,18 +9,13 @@ import subprocess
 import zipfile
 
 from check_images import verify_image
+from motor_feedback import prepare_feedback, replace_once
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 OUTPUT = ROOT / "build/ti-ram"
 SOURCE = ROOT / "build/ti-bringup/firmware-sources.zip"
 SOURCE_HASH = "0a50a9bc37c1a74c4e9c61ec6f84478ab6f6cd7ed79a665af97adc0b77d52b76"
-
-
-def replace_once(text, old, new):
-    if text.count(old) != 1:
-        raise ValueError(f"Source differs from expected version at {old!r}")
-    return text.replace(old, new)
 
 
 def prepare_cpu1(root):
@@ -39,7 +34,10 @@ volatile SYSTEM_Vars_t systemVars;""")
     while (ramDebugStage != 2U) {}
     Device_init();""")
     code = replace_once(code, "    Device_bootCPU2(BOOT_MODE_CPU2);",
+                        "    HWREGH(0x3A100) = 0; // Clear our previous boot's sync flag.\n"
                         "    Device_bootCPU2(BOOTMODE_BOOT_TO_M0RAM);\n    ramDebugStage = 3U;")
+    code = replace_once(code, "    HWREGH(0x3A100) = 0;\n\n    while",
+                        "    while")
     code = replace_once(code, "    SysCtl_allocateFlashBank(SYSCTL_FLASH_BANK4, SYSCTL_CPUSEL_CPU2);", "")
     main.write_text(code)
     board = root / "tida-010992_E1/syscfg/board.c"
@@ -51,11 +49,11 @@ volatile SYSTEM_Vars_t systemVars;""")
     board.write_text(code)
 
 
-def compile_core(core, compiler_root):
-    root = OUTPUT / "work" / core
+def compile_core(core, compiler_root, output):
+    root = output / "work" / core
     project = root / "tida-010992_E1"
     generated = project / "syscfg"
-    dest = OUTPUT / core
+    dest = output / core
     dest.mkdir(parents=True, exist_ok=True)
     compiler = compiler_root / "bin/cl2000.exe"
     includes = [root, generated, compiler_root / "include"]
@@ -95,19 +93,52 @@ def compile_core(core, compiler_root):
     return verify_image(image, core)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, default=Path(
-        "C:/ti/ccs2101/ccs/tools/compiler/ti-cgt-c2000_25.11.1.LTS"))
-    args = parser.parse_args()
+COMPILER = Path("C:/ti/ccs2101/ccs/tools/compiler/ti-cgt-c2000_25.11.1.LTS")
+MOVED_M2_OUTPUT = ROOT / "build/ti-ram-m2-moved"
+
+
+def prepare_moved_m2(root):
+    """Reuse the measured offset when the complete M1 assembly moves to M2."""
+    drive = root / "src_control/motor1_drive.c"
+    code = drive.read_text()
+    if code.count("HAND_M2_ENC_INIT") != 2:
+        raise ValueError("Unexpected M2 encoder-offset references")
+    drive.write_text(code.replace("HAND_M2_ENC_INIT", "HAND_M1_ENC_INIT"))
+
+    main = root / "sys_main.c"
+    code = replace_once(main.read_text(), "motorVars_M2.speedRef_Hz = USER_MOTOR1_INITIAL_FREQ_Hz;",
+                        "motorVars_M2.speedRef_Hz = 1.0f;")
+    main.write_text(code)
+
+
+def build(output, compiler, *, cpu1_patch=None):
+    output = output.resolve()
     if hashlib.sha256(SOURCE.read_bytes()).hexdigest() != SOURCE_HASH:
         raise ValueError("The motor source archive differs from the reviewed version")
     with zipfile.ZipFile(SOURCE) as archive:
-        archive.extractall(OUTPUT / "work")
-    prepare_cpu1(OUTPUT / "work/cpu1")
-    images = {core: compile_core(core, args.compiler) for core in ("cpu1", "cpu2")}
+        archive.extractall(output / "work")
+    prepare_cpu1(output / "work/cpu1")
+    for core in ("cpu1", "cpu2"):
+        prepare_feedback(output / "work" / core, core)
+    if cpu1_patch is not None:
+        cpu1_patch(output / "work/cpu1")
+    images = {core: compile_core(core, compiler.resolve(), output) for core in ("cpu1", "cpu2")}
     manifest = {"source_sha256": SOURCE_HASH, "images": images}
-    (OUTPUT / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return images
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, default=COMPILER)
+    parser.add_argument("--output", type=Path, help="RAM build directory")
+    parser.add_argument("--m2-moved-from-m1", action="store_true",
+                        help="Build the verified configuration for the original M1 assembly on M2")
+    args = parser.parse_args()
+    if args.m2_moved_from_m1:
+        images = build(args.output or MOVED_M2_OUTPUT, args.compiler, cpu1_patch=prepare_moved_m2)
+    else:
+        images = build(args.output or OUTPUT, args.compiler)
     print(json.dumps(images, indent=2))
 
 

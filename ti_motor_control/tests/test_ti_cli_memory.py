@@ -21,6 +21,8 @@ class FakeTarget:
             key: {"address": offset + 4 * index, "words": struct.calcsize(controller.FIELD_FORMATS[dtype]) // 2}
             for index, (key, (dtype, _)) in enumerate(controller.MOTOR_FIELDS_INFO.items())
         }
+        for index, key in enumerate(controller.ENCODER_STATUS_FIELDS, start=len(self.fields)):
+            self.fields[key] = {"address": offset + 4 * index, "words": 1}
         self.memory = {}
         self.requests = []
         self.closed = False
@@ -29,7 +31,7 @@ class FakeTarget:
         self.seed("flagInitializeDone", 1)
 
     def seed(self, key, value):
-        dtype = controller.MOTOR_FIELDS_INFO[key][0]
+        dtype = controller.MOTOR_FIELDS_INFO.get(key, ("Uint16", ""))[0]
         self.memory[self.fields[key]["address"]] = int.from_bytes(
             struct.pack("<" + controller.FIELD_FORMATS[dtype], value), "little"
         )
@@ -48,7 +50,10 @@ class FakeTarget:
         if name in {"connect", "verifyProgram", "runAsynch"}:
             return {"status": "OK"}
         if name == "resolveAddresses":
-            return {"status": "OK", "fields": self.fields}
+            motor = command.get("motor", "M1")
+            if getattr(self, "omit_motor_ack", False):
+                return {"status": "OK", "fields": {key: self.fields[key] for key in command["fields"]}}
+            return {"status": "OK", "motor": motor, "fields": {key: self.fields[key] for key in command["fields"]}}
         if self.reply_error:
             return {"status": "FAIL", "message": self.reply_error}
         if name == "writeData":
@@ -107,6 +112,40 @@ class TiMotorTests(unittest.TestCase):
         for start in (self.motor.start, lambda: self.motor.set("flagEnableRunAndIdentify", "1")):
             with self.assertRaisesRegex(ValueError, "Cannot start"):
                 start()
+        self.assertEqual(self.target.writes, [])
+
+    def test_all_start_paths_respect_the_restart_delay(self):
+        self.target.seed("stopWaitTimeCnt", 1200)
+        for start in (self.motor.start, lambda: self.motor.set("flagEnableRunAndIdentify", 1)):
+            with self.assertRaisesRegex(ValueError, "about 6.0 s left"):
+                start()
+        self.assertEqual(self.target.writes, [])
+        self.target.seed("stopWaitTimeCnt", 0)
+        self.motor.start()
+        self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 1)
+
+    def test_encoder_fault_blocks_start(self):
+        self.target.seed("faultMtrNow", controller.ENCODER_FEEDBACK_FAULT)
+        with self.assertRaisesRegex(ValueError, "encoder feedback fault"):
+            self.motor.start()
+        self.assertEqual(self.target.writes, [])
+
+    def test_encoder_status_reports_framing_and_crc_without_writes(self):
+        self.target.seed("faultMtrNow", controller.ENCODER_FEEDBACK_FAULT)
+        expected = {
+            "has_valid_sample": 1,
+            "spi_framing_fault": 1,
+            "feedback_lost_while_running": 0,
+            "consecutive_rejected_frames": 1,
+            "crc_errors": 20,
+        }
+        for field, value in expected.items():
+            self.target.seed(field, value)
+        self.assertEqual(self.motor.get_encoder_status(), expected)
+        with patch("builtins.input", side_effect=["4", "q"]), contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.run_easy_controls(self.motor)
+        self.assertIn("Encoder SPI framing fault 1", output.getvalue())
+        self.assertIn("CRC error counter 20", output.getvalue())
         self.assertEqual(self.target.writes, [])
 
     def test_motor_instances_keep_independent_symbol_addresses(self):
@@ -186,6 +225,35 @@ class TiMotorTests(unittest.TestCase):
         session.assert_called_once_with(directory="images", port=6000, restore_settings=False)
         self.assertEqual(output.getvalue().strip(), "-180.0")
 
+    def test_m2_selection_resolves_m2_and_requires_server_confirmation(self):
+        m2_target = FakeTarget(offset=0x4000)
+        m2 = MotorController(m2_target, "example.out", motor="m2")
+        self.assertEqual(m2.motor, "M2")
+        self.assertEqual(m2_target.requests[1]["motor"], "M2")
+        m2.get_encoder_status()
+        self.assertEqual(m2_target.requests[2]["motor"], "M2")
+
+        stale_server = FakeTarget(offset=0x4000)
+        stale_server.omit_motor_ack = True
+        with self.assertRaisesRegex(RuntimeError, "did not confirm M2"):
+            MotorController(stale_server, "example.out", motor="M2")
+
+        with self.assertRaisesRegex(ValueError, "Unsupported motor"):
+            MotorController(FakeTarget(), "example.out", motor="M3")
+
+    def test_cli_motor_flag_forwards_m2_and_labels_menus(self):
+        m2_target = FakeTarget(offset=0x4000)
+        m2_target.seed("encNow", 12345)
+        m2 = MotorController(m2_target, "example.out", motor="M2")
+        session = Mock(return_value=contextlib.nullcontext(m2))
+        with patch.object(cli, "open_ram_motor", session), \
+                patch("builtins.input", side_effect=["4", "q"]), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.main(["--ram-dir", "images", "--motor", "m2", "--easy"])
+        session.assert_called_once_with(directory="images", port=4444, restore_settings=True, motor="M2")
+        self.assertIn("M2 Easy Controls", output.getvalue())
+        self.assertIn("encoder count 12345", output.getvalue())
+
     def test_easy_menu_changes_speed_and_confirms_stop(self):
         self.target.seed("speedRef_Hz", 5.0)
         self.target.seed("speed_int_Hz", 11.0)
@@ -205,6 +273,13 @@ class TiMotorTests(unittest.TestCase):
         self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 0)
         address = self.target.fields["flagEnableRunAndIdentify"]["address"]
         self.assertEqual([w["value"] for w in self.target.writes if w["address"] == address], [1, 0, 0])
+
+    def test_easy_menu_does_not_queue_start_during_restart_delay(self):
+        self.target.seed("stopWaitTimeCnt", 1200)
+        with patch("builtins.input", side_effect=["1", "q"]), contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.run_easy_controls(self.motor)
+        self.assertIn("about 6.0 s left", output.getvalue())
+        self.assertEqual(self.target.writes, [])
 
     def test_fragmented_large_json_response_is_read_completely(self):
         client_socket, peer = socket.socketpair()

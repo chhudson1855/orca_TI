@@ -226,6 +226,109 @@ step reached, measured values or the exact error, and the next action.
 | 2026-12-01, Python API repeat | Restaging without a power cycle stalled before motion. CPU2 reported initialized while CPU1 stayed at 0. After a board power cycle, target access returned -2131 until the probe was reconnected. The cold repeat passed and the operator saw M1 move briefly and stop. The encoder changed from 14,109 to 18,581. The multi-turn angle jumped from -155° to 32,351°. Run and active flags were 0, faults were 0, and measured speed settled near zero. Verified 5 Hz restored and stopped DSS. | Use a cold start for repeat tests on this build. Investigate the CPU1 startup stall and record encoder CRC errors before trusting the turn count. |
 | 2026-12-01, Easy Controls speed report | The operator reported little visible distinction between 2 Hz and 15 Hz. Retained logs verify successful writes and readbacks at 1, 2, 5 and 10 Hz. The 2 Hz start and stop writes were about five seconds apart. Available measured-speed data was captured after a stop. | Capture target, ramped and measured speeds while M1 is active. The Easy Controls status option now prints these values together with the current limit and demand. |
 | 2026-12-01, low-speed stutter | The operator reported smooth motion at 1 Hz and slow motion followed by stuttering and a speed surge at 2 Hz. The latest 2 Hz write was acknowledged and read back about 1.35 seconds before start. The log shows no intervening speed writes during the 9.28-second run. Stop was acknowledged and the active flag read 0. The profile lists a nominal 5 Hz minimum frequency. Firmware changes from startup closed-loop state to normal run after about two seconds and clears the d-axis current reference at that transition. Whether the reported surge coincided with this transition is unknown. | Diagnose low-speed tracking before further motion. Compare controller state, target, ramped and measured speed, and current demand around the surge. Save encoder feedback and CRC data if available. |
+| 2026-12-04, repeated starts | The operator reported inconsistent speed at 1–3 Hz and a subsequent command that appeared ineffective. The pasted session showed successful target readbacks and stop confirmations. Several Start writes arrived less than ten seconds after Stop. The firmware blocks restart for 2,000 monitor ticks at 5 ms per tick, and a run request written during that interval can remain pending. | Easy Controls now checks the live restart timer before writing Start and displays the remaining delay. The supplied run had no live speed samples to establish actual tracking. |
+| 2026-12-04, encoder fault after 2 Hz start | The 2 Hz Start request was accepted at 5:51:29 p.m. CT. The 1 Hz target was written and read back about ten seconds later. At 5:51:40 p.m. the motor reported `0x1000` in current and active faults. The log has successful communication and no samples of active speed or detailed encoder cause in that interval. | Easy Controls option 4 now reads the SPI framing flag, feedback-loss latch and CRC count after this fault. Capture those before resetting the session. |
+| 2026-12-04, reported surge at 5 Hz | The operator reported that 5 Hz appeared much faster than five times the speed at 1 Hz. Both 5 Hz Start requests used the 5.0 Hz target. The retained log contains no ramped-speed, measured-speed or encoder samples during either run. | The speed ratio and its cause remain unverified. Before another 5 Hz run, investigate the encoder fault. Any follow-up should compare actual shaft RPM with the ramped target and the firmware's estimated speed. |
+| 2026-12-04, timed 1 Hz pulse | A temporary RAM build recorded 13 samples and timed its own 360 ms stop. The ramp reached 1.00 Hz by 60 ms. Encoder deltas averaged 59.6 RPM after the initial ramp, with a recorded range of 50.8–76.2 RPM. The speed estimator varied from 0.37 to 1.78 Hz over that period. Both run flags returned to zero, with zero faults and zero CRC errors. The operator did not see the shaft move. | The encoder indicated about one-third turn during the pulse. Physical movement and encoder-to-shaft correspondence still need visual or independent verification. The 5 Hz case was not run. |
+| 2026-12-04, 1 Hz repeat | The same firmware-timed 360 ms pulse ended with both run flags zero, zero faults and zero CRC errors. The encoder indicated 119.9° of rotation and averaged 59.2 RPM after the initial ramp. The speed estimator varied from 0.41 to 1.67 Hz. The first and repeat traces are available in the local `build/ti-speed-bench` directory. | Both pulses had similar encoder displacement and average speed. The speed estimator variation recurred even with zero CRC errors. |
+| 2026-12-04, 1 Hz repeat with countdown | The operator watched after 15-second and 5-second cues and did not think the shaft moved. The trace recorded 117.9° of encoder travel, 58.4 RPM after the initial ramp, and zero CRC errors and motor faults. M1 confirmed inactive. | Verify which shaft the encoder measures and which shaft was observed before relying on the encoder as evidence of physical speed. |
+| 2026-12-04, sustained 1 Hz run | The operator saw the shaft turn steadily during a firmware-timed 7-second run at 1 Hz and a 0.3 A current limit. The 71-sample trace recorded 6.97 encoder turns and an average of 59.94 RPM after startup. The raw speed estimate varied from 0.23 to 1.89 Hz while the ramp held at 1 Hz. The board confirmed stopped with zero faults and CRC errors. | Stable visible motion is confirmed at 1 Hz on the bench. The speed estimate varied much more than the encoder-derived shaft speed. This run does not establish tracking at higher targets. |
+| 2026-12-04, supervised 3 Hz attempt | The temporary test build stopped the run at 159 ms after the change in encoder count over a 20 ms window exceeded its 4.5 Hz cutoff, equivalent to about 270 RPM at one pole pair. The last trace sample at 100 ms showed a ramped 2.00 Hz and an estimated 1.97 Hz. M1 confirmed inactive with zero standard faults and CRC errors. The operator saw no visible movement in the brief interval. | The sustained 3 Hz comparison was aborted. The cutoff establishes a jump in encoder-derived speed. The capture ends before the triggering window, and independent shaft speed remains unverified. |
+| 2026-12-04, first M2 pulse | The previously tested motor and encoder were moved from M1 to M2 with the same phase order. A temporary RAM build assigned the known offset to the M2 channel. The 900 ms pulse completed and returned M2 to inactive with zero motor faults. M2 reported 0.87 encoder turns and two CRC rejects. M1 remained inactive and its count moved only four steps between idle readings. The operator saw no visible M2 movement. | M2 selection, feedback, and timed stop worked. Physical movement needs visual confirmation, and the kit's standard M2 offset still applies to its normal motor and encoder assembly. |
+| 2026-12-04, sustained M2 run | The operator saw M2 turn steadily through the seven-second run with the same moved assembly, matching temporary offset, and 0.3 A current limit. M2 counted 6.97 encoder turns and stopped with zero motor faults and zero CRC errors. Both M1 run flags stayed clear, and its encoder count changed by five counts between idle readings. | M2 operation and timed stop are verified for this specific motor, encoder, and phase pairing. The production kit retains the original M2 offset. |
+| 2026-12-04, M2 fault in the standard kit | Both cores staged and M2 initialized at 0.3 A. After a start at the stock 5 Hz target, M2 stopped with `0x1000`. The feedback-loss latch was set, the SPI framing latch was clear, and the CRC counter was 46. The standard kit used the original M2 offset with the assembly moved from M1. | A separate local kit applies the offset used in the successful seven-second test and starts at 1 Hz on M2. The offset mismatch and higher start target distinguish these runs. The log alone cannot identify the cause of the CRC failures. |
+
+The verified moved-assembly RAM images are available in the shareable kit.
+Open `ti_motor_control/motor_control_m2_moved.bat` when the original M1
+motor and encoder are attached to M2 with the same phase order. The builder's
+`--m2-moved-from-m1` option rebuilds this configuration.
+
+The updated RAM build stages the offline encoder offset before the first
+speed sample and uses the requested speed throughout startup. Encoder frames
+must pass length, CRC and status checks before updating position or speed.
+The receive wait is bounded. Firmware fault `0x1000` covers repeated bad
+feedback and shared-SPI loss of framing. With auto-restart off, the firmware
+drops early manual Start requests during the restart delay. The Python API
+reports the wait in seconds before accepting another Start.
+
+Both updated images were built and checked offline. Earlier bench runs used
+the previous images. Steady speed, encoder timing on the board, and the
+revised inter-core startup handshake still need on-target verification.
+
+### M1 cutoff review and next capture
+
+The verified 3 Hz RAM pair and its extracted, patched CPU1 build show that
+state 7 was the test's count guard (`abs(delta) > 2949`), not the separate
+estimate guard or a standard motor fault. At tick 159 the guard compared
+ticks 139 and 159; neither endpoint was saved. The 100 ms row cannot establish
+whether the shaft oversped. The reported 5 Hz surge likewise has no live trace.
+
+- In the RAM build, `speedRef_Hz` feeds `TRAJ` at the Leadshine profile's
+  20 Hz/s ramp. Trajectory ticks run at 16 kHz. The 1.6 kHz speed PI uses
+  `speed_int_Hz - speed_Hz` to produce `IsRef_A` (the q-axis current demand in
+  this configuration). `speed_Hz` comes directly from SPDCALC's wrapped
+  electrical-angle tracking loop, not from a fixed-window count difference.
+  The separate `speedFilter_Hz` is not the PI feedback.
+- The compiled profile has one pole pair. With the build's negative encoder
+  sign, positive rotation gives falling counts; signed shaft RPM is
+  `-60 * wrapped_delta / (32768 * elapsed_seconds)`. The cutoff correctly
+  handles a single crossing at 0/32767 for motion under half a turn per
+  window. The separate multi-turn position path uses a 0.6-turn crossing
+  threshold and does not feed SPDCALC or the cutoff.
+- M1 and M2 use CPU1's SPIA RX FIFO. EPWM1/EPWM4 trigger staggered DMA
+  transfers; each ADC ISR drains its frame and selects the peer through CLB1.
+  Wire time is nominally 3.84 us (three 16-bit words at 12.5 MHz), with an
+  8 us bounded RX wait. The receive path checks FIFO length, CRC and status
+  before publishing counts. A valid peer frame can still pass those checks:
+  the data does not identify its source. Verify the stagger and chip-select
+  handoff on a logic-analyzer trace if the saved counts suggest a swap.
+- At 1 Hz after startup, the 100 ms encoder averages were 54.8–66.94 RPM
+  (mean 59.94); individual SPDCALC samples ranged from 0.23 to 1.89 Hz.
+  The sampled demand moved opposite the estimate (correlation −0.85), as
+  expected given how the speed PI is wired, but stayed between −1.50 and
+  +3.94 mA at those sample instants. This indicates demand variation, not
+  its effect on torque or the cause of the 3 Hz cutoff. No regulator gains,
+  commutation settings, or receiver timing were changed for this capture.
+
+The repository-side diagnostic has its own output directory and does not
+overwrite the normal RAM images or previous bench traces. Build offline:
+
+```powershell
+uv run --no-project python scripts/superomegatests/ram_test/speed_window.py build
+```
+
+The output is `build/ti-m1-speed-window`. A rebuild must use a fresh directory
+(`speed_window.py --directory <new-directory> build`). The diagnostic keeps
+the 3 Hz reference and original two overspeed guards, with a shorter 300 ms
+firmware deadline checked by the 1 ms monitor. It saves every monitor sample,
+including the two counts used by the guard, free-running timer timestamps,
+M1/M2 counts and feedback flags, M1 ISR count, ramped and estimated speed,
+current demand, measured q-axis current and motor state. `has_valid_sample`
+means at least one valid sample has been seen, not that the last frame was
+fresh. Check rejected-frame and CRC fields and `snapshot_interrupted` when
+interpreting a row. The 1 ms trace cannot see every 16 kHz encoder frame.
+
+Only for a separately confirmed, supervised repeat: stage this specific pair
+with drive power disabled using `bench_ram.py stage --directory
+build/ti-m1-speed-window`. The `speed_window.py run --result <new-json-path>`
+command initializes the staged pair and runs the one-shot test; it requires
+operator confirmations and gives 15-second and 5-second warnings. Keep an
+independent means to cut motor power. Do not retry at 5 Hz on the strength
+of this capture alone.
+
+Measure the same shaft with a high-speed camera and a visible index mark, or
+an independent optical pickup with enough edges to resolve the 20 ms window.
+Record from before motion and time-align both recordings to the same M1
+activation event (for example, capture motor-current onset and optical
+position on the same instrument, and compare with active/current onset in
+the firmware trace). Document the alignment uncertainty. Compare signed
+angular displacement over the reported `trigger.window_ms`, not a handheld
+tachometer's displayed average. `trigger.shaft_rpm` uses the counts and
+timestamps; `trigger.mean_estimated_hz * 60` is SPDCALC's estimate averaged
+over that same window. At 270 RPM the shaft moves about 32.4° in 20 ms.
+Corroborating optical motion supports a real speed excursion; a count step
+or near-match to M2 with no optical counterpart instead points to feedback.
+Either way, inspect the intervening samples before changing the controls.
 
 The December 1 recovery session used a temporary runtime directory. Its stop
 command is:
