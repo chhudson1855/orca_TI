@@ -1,0 +1,17 @@
+{
+  "source_sha256": "0a50a9bc37c1a74c4e9c61ec6f84478ab6f6cd7ed79a665af97adc0b77d52b76",
+  "images": {
+    "cpu1": {
+      "file": "cpu1/cpu1-ram.out",
+      "entry": 40960,
+      "load_segments": 13,
+      "sha256": "16e1fefe202038ad9db3413f542696c8a161b6c77279263ef6675a304dd31e78"
+    },
+    "cpu2": {
+      "file": "cpu2/cpu2-ram.out",
+      "entry": 0,
+      "load_segments": 10,
+      "sha256": "8fcd93231f88e9d3e061709ffc9f883d764ad1ac630c4bb6d55775a70a55d609"
+    }
+  }
+}

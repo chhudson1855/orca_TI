@@ -89,6 +89,40 @@ after staging succeeds in the same logic-power session.
 
 ## Easy Controls for M1 or M2
 
+### Python finger controls
+
+Run `python finger_control.py` from this kit to stage the separate finger
+firmware and open its prompt. Add `--moved-m2` when the original M1 motor
+and encoder are connected to M2 with the same phase order. The attached motor
+and encoder on each channel need the matching calibration. Close other motor
+control sessions and keep the bench supply switch within reach.
+
+For the first bench check, begin with both fingers clear of their stops.
+Use `jog m1 +` and `jog m2 +` one at a time to identify which way each
+motor turns, viewed from the same shaft end each time. Each jog ends at
+150 ms or when either selected motor reaches 2,048 encoder counts of
+relative travel. That count is a per-command limit. Absolute finger travel
+and the fully open and closed positions need separate calibration.
+
+Reopen the prompt with `--m1-close-sign` and `--m2-close-sign` set to `1`
+if the positive jog is clockwise or `-1` if it is counterclockwise.
+Then use `open m1`, `close m2`, `open both`, or `close both`.
+`status` shows both encoders, faults and restart delays. `stop` clears
+both run requests, and `quit` releases the probe. A jog can be refused
+during the firmware restart delay.
+
+To preview the direction commands without using the board, run:
+
+```bat
+python finger_control.py --dry-run --m1-close-sign 1 --m2-close-sign -1 open both
+```
+
+The signs in that example are illustrative. For an offline rebuild of the
+finger images, use `build_ram.py --finger-control` and add
+`--m2-moved-from-m1` for the moved-assembly profile.
+
+### Numbered menu
+
 Use **7 — Select motor** to choose M1 or M2. After **2 — Boot RAM** succeeds,
 choose **6 — Easy Controls** for the selected channel when the powered setup
 is ready. Initialization briefly enables PWM on all six channels for

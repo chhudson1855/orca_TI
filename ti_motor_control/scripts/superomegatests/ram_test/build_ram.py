@@ -111,6 +111,15 @@ def prepare_moved_m2(root):
     main.write_text(code)
 
 
+def prepare_finger_jog(root):
+    main = root / "sys_main.c"
+    code = replace_once(main.read_text(), "HAL_DRV_Handle DrvHandle;",
+                        "HAL_DRV_Handle DrvHandle;\n\n" + (HERE / "finger_jog.c").read_text())
+    code = replace_once(code, "            runMotor1Control(motorHandle_M1);",
+                        "            fingerTick();\n            runMotor1Control(motorHandle_M1);")
+    main.write_text(code)
+
+
 def build(output, compiler, *, cpu1_patch=None):
     output = output.resolve()
     if hashlib.sha256(SOURCE.read_bytes()).hexdigest() != SOURCE_HASH:
@@ -134,11 +143,20 @@ def main():
     parser.add_argument("--output", type=Path, help="RAM build directory")
     parser.add_argument("--m2-moved-from-m1", action="store_true",
                         help="Build the verified configuration for the original M1 assembly on M2")
+    parser.add_argument("--finger-control", action="store_true",
+                        help="Build the separate firmware for bounded finger jogs")
     args = parser.parse_args()
-    if args.m2_moved_from_m1:
-        images = build(args.output or MOVED_M2_OUTPUT, args.compiler, cpu1_patch=prepare_moved_m2)
-    else:
-        images = build(args.output or OUTPUT, args.compiler)
+    output = MOVED_M2_OUTPUT if args.m2_moved_from_m1 else OUTPUT
+    if args.finger_control:
+        output = ROOT / "build" / ("ti-fingers-m2-moved" if args.m2_moved_from_m1 else "ti-fingers")
+
+    def patch_cpu1(root):
+        if args.m2_moved_from_m1:
+            prepare_moved_m2(root)
+        if args.finger_control:
+            prepare_finger_jog(root)
+
+    images = build(args.output or output, args.compiler, cpu1_patch=patch_cpu1)
     print(json.dumps(images, indent=2))
 
 
