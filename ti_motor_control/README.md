@@ -125,7 +125,8 @@ finger images, use `build_ram.py --finger-control` and add
 
 Use **7 — Select motor** to choose M1 or M2. After **2 — Boot RAM** succeeds,
 choose **6 — Easy Controls** for the selected channel when the powered setup
-is ready. Initialization briefly enables PWM on all six channels for
+is ready. When changing speed, enter a value such as `5 ccw` or `5 cw` to set
+the signed electrical speed in that direction. Initialization briefly enables PWM on all six channels for
 current-offset calibration. The menu opens once both cores initialize.
 
 Confirm the selected channel's encoder offset matches the connected motor
@@ -215,6 +216,8 @@ Enter a function followed by its arguments, one command per line.
 | `get_velocity` | Read the measured signed speed in electrical Hz. |
 | `get_velocity_target` | Read the requested speed in electrical Hz. |
 | `set_velocity 15.0` | Set the signed speed reference in electrical Hz. |
+| `set_velocity 5 ccw`, `set_velocity 5 cw` | Set a speed magnitude and choose counterclockwise or clockwise firmware direction. `ccw` maps to the firmware's -1 sign; confirm physical direction for the connected wiring. |
+| `set_direction ccw`, `set_direction cw` | Set the firmware direction field directly (`ccw` = -1, `cw` = +1). |
 | `get_current`, `get_current_limit` | Read measured stator current or the configured current limit in amps. |
 | `set_current_limit 0.3` | Set the current limit in amps. Use the matching motor profile. |
 | `get_status` | Read initialization, run request, active state, faults, voltage and interrupt count. |

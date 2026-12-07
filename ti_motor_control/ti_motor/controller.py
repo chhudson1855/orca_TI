@@ -89,6 +89,14 @@ ENCODER_STATUS_FIELDS = {
     "consecutive_rejected_frames": "MT6826S_M1_Handle->invalidFrames",
     "crc_errors": "MT6826S_M1_Handle->crcErrorCnt",
 }
+DIRECTION_SIGNS = {
+    "cw": 1.0,
+    "clockwise": 1.0,
+    "ccw": -1.0,
+    "counterclockwise": -1.0,
+    "counter-clockwise": -1.0,
+    "counter clockwise": -1.0,
+}
 
 
 def _command(client, name, **fields):
@@ -123,6 +131,22 @@ def _normalize_motor(motor):
     if name not in SUPPORTED_MOTORS:
         raise ValueError(f"Unsupported motor {motor!r}. Choose one of {', '.join(SUPPORTED_MOTORS)}.")
     return name
+
+
+def _direction_sign(direction):
+    """Convert a direction word or +/-1 value to the firmware sign."""
+    if isinstance(direction, str):
+        sign = DIRECTION_SIGNS.get(direction.strip().lower())
+        if sign is not None:
+            return sign
+    try:
+        sign = float(direction)
+    except (TypeError, ValueError):
+        sign = None
+    if sign in (-1.0, 1.0):
+        return sign
+    choices = "cw/clockwise or ccw/counterclockwise (or +1/-1)"
+    raise ValueError(f"Direction must be {choices}.")
 
 
 class MotorController:
@@ -232,6 +256,8 @@ class MotorController:
         _, dtype, _ = self._field(name)
         if name not in WRITABLE_KEYS:
             raise ValueError(f"{name} is read-only")
+        if name == "direction":
+            value = _direction_sign(value)
         encoded = _encode(value, dtype)
         if name in BOOLEAN_SETTINGS and int.from_bytes(encoded, "little") not in (0, 1):
             raise ValueError(f"{name} accepts 0 or 1")
@@ -262,8 +288,27 @@ class MotorController:
         """Read the requested velocity in electrical Hz."""
         return self.get("speedRef_Hz")
 
-    def set_velocity(self, hz):
-        """Set the signed velocity reference in electrical Hz."""
+    def set_direction(self, direction):
+        """Set firmware rotation sign: ``cw`` maps to +1 and ``ccw`` to -1.
+
+        The physical shaft direction depends on the motor wiring and should be
+        confirmed for the connected assembly.
+        """
+        self.set("direction", direction)
+
+    def set_velocity(self, hz, direction=None):
+        """Set electrical speed in Hz, optionally choosing ``cw`` or ``ccw``.
+
+        Without ``direction``, the existing signed-Hz behavior is preserved.
+        With it, ``abs(hz)`` is signed using the requested direction.
+        """
+        if direction is not None:
+            try:
+                magnitude = abs(float(hz))
+            except (TypeError, ValueError) as error:
+                raise ValueError("Speed must be a finite number") from error
+            self.set("speedRef_Hz", magnitude * _direction_sign(direction))
+            return
         self.set("speedRef_Hz", hz)
 
     def get_current(self):

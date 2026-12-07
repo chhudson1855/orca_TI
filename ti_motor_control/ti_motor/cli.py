@@ -22,7 +22,8 @@ COMMANDS = {
     "get_position": "get_position [turns|degrees|radians|counts]",
     "get_velocity": "get_velocity",
     "get_velocity_target": "get_velocity_target",
-    "set_velocity": "set_velocity HZ",
+    "set_velocity": "set_velocity HZ [cw|ccw]",
+    "set_direction": "set_direction cw|ccw",
     "get_current": "get_current",
     "get_current_limit": "get_current_limit",
     "set_current_limit": "set_current_limit AMPS",
@@ -125,9 +126,18 @@ def run_easy_controls(motor):
                 print("Stop confirmed by the controller.")
             elif action == "3":
                 target = motor.get_velocity_target()
-                value = input(f"New target in electrical Hz (Enter keeps {target:g} Hz)> ").strip()
+                value = input(
+                    f"New target in electrical Hz; add cw or ccw if wanted "
+                    f"(Enter keeps {target:g} Hz)> "
+                ).strip()
                 if value:
-                    motor.set_velocity(value)
+                    parts = value.split()
+                    if len(parts) == 1:
+                        motor.set_velocity(parts[0])
+                    elif len(parts) == 2:
+                        motor.set_velocity(parts[0], parts[1])
+                    else:
+                        raise ValueError("Enter a speed, optionally followed by cw or ccw.")
                     print(f"Target set to {motor.get_velocity_target():g} Hz.")
             elif action == "4":
                 status = motor.get_status()
