@@ -76,6 +76,8 @@ if (Get-NetTCPConnection -LocalPort $Port,($Port + 1) -State Listen -ErrorAction
     throw "Port $Port or $($Port + 1) is already in use."
 }
 $env:SCRIPTING_ROOT = Join-Path $CcsRoot 'ccs_base\scripting'
+# TI's TestServer.js in CCS 12.8.1 has a typo ("SCRPITING_ROOT") when loading json2.js.
+$env:SCRPITING_ROOT = $env:SCRIPTING_ROOT
 $serverScript = Join-Path $RuntimeDirectory 'ti_server.js'
 $workspace = Join-Path $RuntimeDirectory 'workspace'
 $trace = Join-Path $RuntimeDirectory 'server.xml'

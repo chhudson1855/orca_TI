@@ -288,6 +288,66 @@ class OscillateTests(unittest.TestCase):
         )
         self.assertIn('"completed_cycles": 1', output.getvalue())
 
+    def test_cycle_delay_overrides_dwell_between_cycles(self):
+        motor = FakeMotor(counts_per_step_pos=8192)
+        clock = itertools.count(0.0, 0.05)
+        with patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)):
+            result = oscillate.oscillate_rotations(
+                motor, rotations=3.0, cycles=2, speed_hz=5.0, poll_s=0.01, dwell_s=0.0, cycle_delay_s=0.1
+            )
+        self.assertEqual(result["completed_cycles"], 2)
+        self.assertEqual(motor.velocity_history, [5.0, -5.0, 0.0, 5.0, -5.0])
+
+    def test_timed_oscillation_runs_multiple_cycles_with_cycle_delay(self):
+        motor = FakeMotor()
+        clock = itertools.count(0.0, 0.25)
+        with patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)):
+            result = oscillate.oscillate_timed(
+                motor, stroke_s=0.5, cycles=2, speed_hz=5.0, dwell_s=0.0, cycle_delay_s=0.5
+            )
+        self.assertEqual(result["mode"], "timed")
+        self.assertEqual(result["completed_cycles"], 2)
+        self.assertEqual(motor.started, 1)
+        self.assertEqual(motor.stopped, 1)
+        self.assertEqual(motor.velocity_history, [5.0, -5.0, 0.0, 5.0, -5.0])
+
+    def test_timed_oscillation_aborts_on_fault(self):
+        motor = FakeMotor()
+        clock = itertools.count(0.0, 0.05)
+
+        def check_with_fault(field):
+            if field == "faultMtrNow" and clock_reads[0] >= 2:
+                return 0x1000
+            if field == "faultMtrNow":
+                clock_reads[0] += 1
+            return 0
+
+        clock_reads = [0]
+        motor.get = check_with_fault
+        with patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)):
+            with self.assertRaisesRegex(RuntimeError, "0x1000"):
+                oscillate.oscillate_timed(motor, stroke_s=0.5, cycles=0, speed_hz=5.0, fault_poll_s=0.05)
+        self.assertEqual(motor.stopped, 1)
+
+    def test_staged_cli_timed_mode_with_stroke_s_and_cycle_delay(self):
+        motor = FakeMotor()
+        session = Mock(return_value=contextlib.nullcontext(motor))
+        clock = itertools.count(0.0, 0.5)
+        with patch.object(oscillate, "open_ram_motor", session), \
+                patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            exit_code = oscillate.main([
+                "--staged", "--stroke-s", "1.0", "--cycles", "2", "--speed", "5.0", "--cycle-delay-ms", "1000"
+            ])
+        self.assertEqual(exit_code, 0)
+        self.assertIn('"mode": "timed"', output.getvalue())
+        self.assertIn('"completed_cycles": 2', output.getvalue())
+        self.assertEqual(motor.velocity_history, [5.0, -5.0, 0.0, 5.0, -5.0])
+
 
 if __name__ == "__main__":
     unittest.main()
