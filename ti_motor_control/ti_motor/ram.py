@@ -2,13 +2,65 @@
 
 import argparse
 from contextlib import ExitStack, contextmanager
+import json
 from pathlib import Path
+import shutil
 import struct
+import subprocess
+import tempfile
 import time
 
 from ._dss import DSSClient
 from ._ram_images import ENTRY, OUT, check_pair
 from .controller import SUPPORTED_MOTORS, MotorController, _command, _connect
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SETTINGS = {
+    "CcsRoot": r"C:\ti\ccs1281\ccs",
+    "Port": 4444,
+}
+
+
+def load_settings(path=ROOT / "settings.json"):
+    """Read local CCS and port defaults from settings.json when available."""
+    settings = dict(DEFAULT_SETTINGS)
+    if Path(path).is_file():
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if data.get("CcsRoot"):
+            settings["CcsRoot"] = str(data["CcsRoot"])
+        if data.get("Port") is not None:
+            settings["Port"] = int(data["Port"])
+    return settings
+
+
+@contextmanager
+def managed_dss_server(*, prefix, ccs_root, port):
+    """Launch the standalone TI DSS server, stopping it and cleaning up logs on exit."""
+    runtime = Path(tempfile.mkdtemp(prefix=prefix))
+    server = [
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(ROOT / "scripts/superomegatests/start_ti_server.ps1"),
+        "-RuntimeDirectory",
+        str(runtime),
+    ]
+    print(f"Debug logs: {runtime}", flush=True)
+    body_failed = False
+    try:
+        subprocess.run([*server, "-CcsRoot", ccs_root, "-Port", str(port)], check=True)
+        yield runtime
+    except BaseException:
+        body_failed = True
+        raise
+    finally:
+        stop_result = subprocess.run([*server, "-Stop"], check=False)
+        if not body_failed:
+            shutil.rmtree(runtime, ignore_errors=True)
+        if stop_result.returncode != 0 and not body_failed:
+            raise RuntimeError(f"Failed to stop TI debug server (exit code {stop_result.returncode})")
 
 
 def _connect_halted(stack, port):
@@ -56,7 +108,7 @@ def stage(cpu1, cpu2, images):
     print("Both RAM images verified on target. Both cores halted before drive initialization.")
 
 
-def _initialize(cpu1, cpu2, images, *, motor="M1"):
+def _initialize(cpu1, cpu2, images, *, motor="M1", max_current_limit=0.30001):
     # Recheck identity and state on continuation; a reset or power cycle invalidates staging.
     controller = MotorController(cpu1, images["cpu1"][0], motor=motor)
     _command(cpu2, "verifyProgram", program=str(Path(images["cpu2"][0]).resolve()))
@@ -95,19 +147,19 @@ def _initialize(cpu1, cpu2, images, *, motor="M1"):
     print(f"{controller.motor} ISR {first} -> {second}. Idle readings: {values}", flush=True)
     if any(values[key] != 0 for key in ("flagEnableRunAndIdentify", "faultMtrNow", "faultMtrUse")):
         raise RuntimeError(f"{controller.motor} must be stopped and fault-free before control")
-    if not (0 < values["maxCurrent_A"] <= 0.30001):
+    if max_current_limit is not None and not (0 < values["maxCurrent_A"] <= max_current_limit):
         raise RuntimeError(f"{controller.motor} current limit is outside the prepared profile")
     return controller
 
 
 @contextmanager
-def open_ram_motor(*, directory=OUT, port=4444, restore_settings=False, motor="M1"):
+def open_ram_motor(*, directory=OUT, port=4444, restore_settings=False, motor="M1", max_current_limit=0.30001):
     """Initialize a staged session and hold both core connections until exit."""
     images = check_pair(directory)
     with ExitStack() as stack:
         cpu1 = _connect_halted(stack, port)
         cpu2 = _connect_halted(stack, port + 1)
-        controller = _initialize(cpu1, cpu2, images, motor=motor)
+        controller = _initialize(cpu1, cpu2, images, motor=motor, max_current_limit=max_current_limit)
         with controller._session(restore_settings=restore_settings):
             yield controller
 

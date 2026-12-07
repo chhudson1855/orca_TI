@@ -18,15 +18,16 @@ if ($Stop) {
     $processes = @(Get-CimInstance Win32_Process)
     $launcher = $processes | Where-Object {
         $_.ProcessId -eq $launcherId -and $_.Name -eq 'cmd.exe' -and
-        $_.CommandLine.Contains($RuntimeDirectory)
+        $_.CommandLine -and $_.CommandLine.Contains($RuntimeDirectory)
     }
     if ($launcher) {
         foreach ($child in @($processes | Where-Object {
             $_.ParentProcessId -eq $launcherId -and $_.Name -eq 'eclipsec.exe' -and
-            $_.CommandLine.Contains($RuntimeDirectory)
+            $_.CommandLine -and $_.CommandLine.Contains($RuntimeDirectory)
         })) { Stop-Process -Id $child.ProcessId -ErrorAction SilentlyContinue }
         Stop-Process -Id $launcherId -ErrorAction SilentlyContinue
     }
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
     Write-Output 'Standalone TI server stopped.'
     return
 }
@@ -74,7 +75,7 @@ if ($PrepareOnly) {
 if (Get-NetTCPConnection -LocalPort $Port,($Port + 1) -State Listen -ErrorAction SilentlyContinue) {
     throw "Port $Port or $($Port + 1) is already in use."
 }
-$env:SCRPITING_ROOT = Join-Path $CcsRoot 'ccs_base\scripting'
+$env:SCRIPTING_ROOT = Join-Path $CcsRoot 'ccs_base\scripting'
 $serverScript = Join-Path $RuntimeDirectory 'ti_server.js'
 $workspace = Join-Path $RuntimeDirectory 'workspace'
 $trace = Join-Path $RuntimeDirectory 'server.xml'

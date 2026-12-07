@@ -30,6 +30,7 @@ COMMANDS = {
     "get_encoder_status": "get_encoder_status",
     "start": "start",
     "stop": "stop",
+    "oscillate": "oscillate [ROTATIONS] [CYCLES] [SPEED_HZ]",
     "reset": "reset [FIELD]",
 }
 

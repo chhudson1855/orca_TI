@@ -321,6 +321,45 @@ class MotorController:
             time.sleep(0.02)
         self._run_requested = False
 
+    def oscillate(self, rotations=3.0, cycles=1, speed_hz=5.0):
+        """Move back and forth by ``rotations`` turns for ``cycles`` round trips (0 = until Ctrl+C)."""
+        from .oscillate import oscillate_rotations
+
+        try:
+            rotations_val = float(rotations)
+            cycles_val = int(cycles)
+            speed_val = float(speed_hz)
+        except (TypeError, ValueError) as error:
+            raise ValueError("Usage: oscillate [ROTATIONS] [CYCLES] [SPEED_HZ]") from error
+        if not math.isfinite(rotations_val) or not math.isfinite(speed_val):
+            raise ValueError("Rotations and speed must be finite numbers")
+
+        def log_event(name, info):
+            if name == "turnaround":
+                print(f"  turnaround cycle {info['cycle']} ({info['turns']:.2f} turns)", flush=True)
+            elif name == "cycle_done":
+                print(f"  cycle {info['cycle']} complete ({info['turns']:.2f} turns)", flush=True)
+
+        try:
+            wait_ticks = self.get("stopWaitTimeCnt")
+            if wait_ticks:
+                print(f"Waiting {wait_ticks * MONITOR_TICK_SECONDS:.1f} s for restart delay...", flush=True)
+                deadline = time.monotonic() + wait_ticks * MONITOR_TICK_SECONDS + 2.0
+                while self.get("stopWaitTimeCnt"):
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Restart delay did not clear in time")
+                    time.sleep(0.1)
+            return oscillate_rotations(
+                self,
+                rotations=rotations_val,
+                cycles=cycles_val,
+                speed_hz=speed_val,
+                on_event=log_event,
+            )
+        except KeyboardInterrupt:
+            print(f"\n{self.motor} oscillation stopped by user.", flush=True)
+            return None
+
     def reset(self, name=None):
         """Restore settings captured by a session opened with restore_settings=True."""
         if name == RUN_REQUEST:

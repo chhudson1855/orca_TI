@@ -6,14 +6,12 @@ import json
 from pathlib import Path
 import struct
 import subprocess
-import tempfile
 import time
 
 from ._ram_images import check_pair
 from .controller import MONITOR_TICK_SECONDS, SUPPORTED_MOTORS, _command
-from .ram import _connect_halted, _initialize, stage
+from .ram import ROOT, _connect_halted, _initialize, load_settings, managed_dss_server, stage
 
-ROOT = Path(__file__).resolve().parents[1]
 STOP = 16
 STATES = ("idle", "running", "timed stop", "start refused",
           "stopped", "interrupted", "travel limit")
@@ -159,13 +157,7 @@ def hardware_session(args, close_signs):
     directory = (args.directory or ROOT / "build" / profile).resolve()
     images = check_pair(directory)
     addresses = finger_symbols(images["cpu1"][1])
-    runtime = Path(tempfile.mkdtemp(prefix="orca-fingers-"))
-    server = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-              str(ROOT / "scripts/superomegatests/start_ti_server.ps1"),
-              "-RuntimeDirectory", str(runtime)]
-    print(f"Debug logs: {runtime}", flush=True)
-    try:
-        subprocess.run([*server, "-CcsRoot", args.ccs_root, "-Port", str(args.port)], check=True)
+    with managed_dss_server(prefix="orca-fingers-", ccs_root=args.ccs_root, port=args.port):
         with ExitStack() as stack:
             cpu1 = _connect_halted(stack, args.port)
             cpu2 = _connect_halted(stack, args.port + 1)
@@ -177,18 +169,17 @@ def hardware_session(args, close_signs):
             finally:
                 if fingers._pending:
                     fingers.stop()
-    finally:
-        subprocess.run([*server, "-Stop"], check=True)
 
 
 def main(argv=None):
+    settings = load_settings()
     parser = argparse.ArgumentParser(description=__doc__, epilog=HELP)
     parser.add_argument("--moved-m2", action="store_true", help="Use the original M1 assembly on M2")
     parser.add_argument("--directory", type=Path, help="Directory containing the finger-control RAM pair")
     parser.add_argument("--m1-close-sign", type=int, choices=(-1, 1))
     parser.add_argument("--m2-close-sign", type=int, choices=(-1, 1))
     parser.add_argument("--port", type=int, default=4544)
-    parser.add_argument("--ccs-root", default=r"C:\ti\ccs1281\ccs")
+    parser.add_argument("--ccs-root", default=settings["CcsRoot"])
     parser.add_argument("--dry-run", action="store_true", help="Show directions without opening the probe")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)

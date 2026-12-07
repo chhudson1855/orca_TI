@@ -4,7 +4,7 @@ import contextlib
 import io
 import json
 import math
-import socket
+import os
 import struct
 import threading
 import unittest
@@ -206,6 +206,38 @@ class TiMotorTests(unittest.TestCase):
                 self.motor.stop()
         self.assertEqual(self.target.writes[-1]["value"], 0)
 
+    def test_cli_dispatches_oscillate_command(self):
+        self.target.seed("stopWaitTimeCnt", 10)
+        calls = {"wait": 0, "enc": 0}
+        orig_execute = self.target.execute
+
+        def dynamic_execute(command):
+            result = orig_execute(command)
+            if command["name"] == "readData":
+                if command["address"] == self.target.fields["stopWaitTimeCnt"]["address"]:
+                    calls["wait"] += 1
+                    if calls["wait"] >= 2:
+                        self.target.seed("stopWaitTimeCnt", 0)
+                elif command["address"] == self.target.fields["encNow"]["address"]:
+                    calls["enc"] += 1
+                    # Advance 12288 counts (0.375 turns) per sample: 8 samples out = 3.0 turns, 8 back = 0.
+                    step = calls["enc"]
+                    direction = 1 if step <= 9 else -1
+                    prev = self.target.memory.get(command["address"], 0)
+                    if step > 1:
+                        self.target.seed("encNow", (prev + direction * 12288) % 32768)
+            return result
+
+        with patch.object(self.target, "execute", side_effect=dynamic_execute), \
+                patch("ti_motor.oscillate.time.sleep"), \
+                patch("ti_motor.controller.time.sleep"), \
+                patch("builtins.input", side_effect=["oscillate", "exit"]), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.run_console(self.motor)
+        self.assertIn("Waiting", output.getvalue())
+        self.assertIn('"completed_cycles": 1', output.getvalue())
+        self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 0)
+
     def test_cli_dispatches_parameters_and_legacy_commands(self):
         with patch("builtins.input", side_effect=[
             "set_velocity -15.0", "read speedRef_Hz", "get_position degrees",
@@ -282,22 +314,38 @@ class TiMotorTests(unittest.TestCase):
         self.assertEqual(self.target.writes, [])
 
     def test_fragmented_large_json_response_is_read_completely(self):
-        client_socket, peer = socket.socketpair()
-        client_socket.settimeout(2)
+        req_r, req_w = os.pipe()
+        resp_r, resp_w = os.pipe()
         expected = {"status": "OK", "message": "x" * 4096}
 
+        class PipeConnection:
+            def __init__(self, fd):
+                self.fd = fd
+
+            def sendall(self, data):
+                view = memoryview(data)
+                while view:
+                    written = os.write(self.fd, view)
+                    view = view[written:]
+
+            def close(self):
+                if self.fd is not None:
+                    os.close(self.fd)
+                    self.fd = None
+
         def respond():
-            with peer, peer.makefile("rb") as request:
+            with os.fdopen(req_r, "rb") as request, os.fdopen(resp_w, "wb") as response:
                 request.readline()
                 encoded = (json.dumps(expected) + "\n").encode()
                 for offset in range(0, len(encoded), 173):
-                    peer.sendall(encoded[offset:offset + 173])
+                    response.write(encoded[offset:offset + 173])
+                    response.flush()
 
         worker = threading.Thread(target=respond)
         worker.start()
         client = DSSClient("unused", 0)
-        client.connection = client_socket
-        client.reader = client_socket.makefile("rb")
+        client.connection = PipeConnection(req_w)
+        client.reader = os.fdopen(resp_r, "rb")
         try:
             self.assertEqual(client.execute({"name": "inspect"}), expected)
         finally:

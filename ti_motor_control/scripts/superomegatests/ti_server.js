@@ -1,5 +1,5 @@
 // Standalone CPU1/CPU2 server. Startup never loads or resumes firmware.
-load(java.lang.System.getenv("SCRPITING_ROOT") + "/examples/TestServer/TestServer.js");
+load(java.lang.System.getenv("SCRIPTING_ROOT") + "/examples/TestServer/TestServer.js");
 
 // The TI example calls ServerSocket(port) for each core. Keep both listeners local.
 var ServerSocket = function(port) {
@@ -40,11 +40,15 @@ server.addHandlers({
         }
     },
     inspect: function(session, command) {
-        var connected = session.target.isConnected();
-        var halted = connected ? session.target.isHalted() : null;
-        var readPC = connected && (halted || !command.haltedPcOnly);
-        return {status: "OK", connected: connected, halted: halted,
-            pc: readPC ? Number(session.memory.readRegister("PC")) : null};
+        try {
+            var connected = session.target.isConnected();
+            var halted = connected ? session.target.isHalted() : null;
+            var readPC = connected && (halted || !command.haltedPcOnly);
+            return {status: "OK", connected: connected, halted: halted,
+                pc: readPC ? Number(session.memory.readRegister("PC")) : null};
+        } catch (error) {
+            return {status: "FAIL", message: String(error)};
+        }
     },
     ramStartupState: function(session, command) {
         try {
@@ -76,8 +80,11 @@ server.addHandlers({
             if (motor !== "M1" && motor !== "M2") throw "Unsupported motor " + motor;
             var prefix = "motorVars_" + motor + ".";
             var fields = {};
+            var validField = /^[A-Za-z_][A-Za-z0-9_.\[\]>-]*$/;
             for (var key in command.fields) {
-                var expression = prefix + command.fields[key];
+                var member = String(command.fields[key]);
+                if (!validField.test(member)) throw "Invalid field expression " + member;
+                var expression = prefix + member;
                 fields[key] = {
                     address: Number(session.expression.evaluate("(unsigned long)&(" + expression + ")")),
                     words: Number(session.expression.evaluate("sizeof(" + expression + ")"))

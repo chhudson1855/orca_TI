@@ -221,6 +221,7 @@ Enter a function followed by its arguments, one command per line.
 | `get_encoder_status` | Read the MT6826S framing and feedback flags, rejected-frame streak, and CRC count on the prepared RAM build. |
 | `get VdcBus_V`, `set speedRef_Hz 15.0` | Read a named firmware field or write a supported setting. |
 | `start`, `stop` | Set or clear the run request. Start checks initialization and faults. Stop checks that the controller reports inactive. |
+| `oscillate [ROTATIONS] [CYCLES] [SPEED_HZ]` | Move back and forth by `ROTATIONS` turns (default `3.0`) for `CYCLES` round trips (default `1`; `0` until Ctrl+C) at `SPEED_HZ` (default `5.0`), reversing `speedRef_Hz` without triggering the restart delay. |
 | `reset speedRef_Hz`, `reset` | Restore a setting or stop and restore the settings captured when the prompt opened. |
 
 The position reading describes the motor shaft relative to the firmware's
@@ -384,6 +385,11 @@ Setting a velocity reference leaves the run request unchanged. Use `start` and
 pass the same base port with `--port`. Boot RAM again before opening a new
 staged session.
 
+For standalone back-and-forth oscillation (default 3.0 turns out and back),
+run `python oscillate_motor.py` (or pass `--staged` after **Boot RAM**, or type
+`oscillate` inside the `ti-motor>` prompt). See `osolate_instructions.txt` for
+all options and safety notes.
+
 ## Import the Python library
 
 Run Python from this folder, or include this folder on the importing project's
@@ -424,6 +430,7 @@ installations and should update `settings.json` for that PC.
 | Location | Contents |
 | --- | --- |
 | `motor_control.bat` and `launch.ps1` | Windows entry point, menu and action handling. |
+| `oscillate_motor.py` and `osolate_instructions.txt` | Standalone back-and-forth rotation script and usage instructions. |
 | `settings.json` | Local CCS path, optional Python executable and base port. |
 | `ti_motor` | Importable motor API, terminal entry point and RAM boot logic. |
 | `scripts/superomegatests` | The tested DSS client, server and motor CLI. |

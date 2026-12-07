@@ -141,7 +141,7 @@ try {
                 '2' { Invoke-Operation 'boot' }
                 '3' { Invoke-Operation 'operate' }
                 '4' { Invoke-Operation 'stop' }
-                '5' { Get-Content -LiteralPath (Join-Path $packageRoot 'README.md') }
+                '5' { Get-Content -LiteralPath (Join-Path $packageRoot 'README.md') | Out-Host -Paging }
                 '6' { Invoke-Operation 'easy' }
                 '7' {
                     if ($M2MovedFromM1) {
