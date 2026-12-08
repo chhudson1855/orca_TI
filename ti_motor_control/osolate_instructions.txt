@@ -68,11 +68,20 @@ Option 2 - Standalone Python script (boots, runs, and stops server for you):
        python oscillate_motor.py --cycles 5 --dwell-ms 200
 
   6. Attach to a session already booted with "2 - Boot RAM" in motor_control.bat:
+<<<<<<< Updated upstream
        python oscillate_motor.py --staged --motor M1
+=======
+       py -3 oscillate_motor.py --staged --motor M1 --stroke-s 0.7 --speed 5.0
+
+  7. Move both M1 and M2 simultaneously. Both channels use timed strokes
+     automatically. Add --m2-invert if M2 is mirrored opposite M1:
+       py -3 oscillate_motor.py --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+>>>>>>> Stashed changes
 
 
 Command-Line Options
 --------------------
+<<<<<<< Updated upstream
   --rotations FLOAT   Rotations per stroke (default: 3.0).
   --cycles INT        Back-and-forth round trips; 0 runs until Ctrl+C
                       (default: 1).
@@ -94,6 +103,79 @@ Command-Line Options
   --timeout FLOAT     Per-leg timeout in seconds before aborting
                       (default: max(15.0, 2 * rotations / speed + 5.0)).
   --dry-run           Verify RAM images and print the run configuration only.
+=======
+  --rotations FLOAT       Rotations per stroke in encoder mode, or computes
+                          stroke_s = rotations / speed with --timed (default: 3.0).
+  --cycles INT            Back-and-forth round trips; 0 runs until Ctrl+C
+                          (default: 1).
+  --speed FLOAT           Speed magnitude in electrical Hz (default: 5.0).
+  --timed                 Use time-based strokes instead of JTAG encoder
+                          unwrapping (avoids half-turn wrap aliasing at 5+ Hz).
+  --stroke-s FLOAT        Seconds per leg in each direction (implies --timed).
+  --motor {M1,M2,both}    Motor channel(s) on CPU1 (default: M1; M2 with
+                          --moved-m2). "both" drives M1 and M2 simultaneously
+                          in timed mode (keep supply current headroom for both
+                          0.3 A axes).
+  --m2-invert             Flip M2 velocity polarity opposite M1 (for mirrored
+                          motors; selects timed mode and requires M2).
+  --moved-m2              Use build/ti-ram-m2-moved and target M2.
+  --directory PATH        Override the RAM build directory.
+  --staged                Connect to an already-staged Boot RAM session instead
+                          of starting/reusing the managed server.
+  --keep-server           Keep the TI DSS server running after exit so later
+                          runs reattach in ~1-2 seconds. Even Ctrl+C leaves the
+                          persistent server alive once the motor stops cleanly.
+  --stop-server           Shut down any persistent TI DSS server started by
+                          oscillate_motor.py for --port and exit.
+  --clear-faults          Clear recoverable latched faults before starting
+                          (works when spi_framing_fault=0; refuses spi_framing_fault=1).
+  --port INT              Base DSS server port, 1024..65534 (default from
+                          settings.json, normally 4444; CPU2 uses port + 1).
+  --ccs-root PATH         CCS installation root (default from settings.json).
+  --poll-ms FLOAT         In encoder mode, extra delay between encNow reads
+                          (must satisfy speed * (poll_ms / 1000) <= 0.25).
+                          In --timed / --stroke-s mode, fault-check interval in
+                          ms (default: 50 ms; e.g. 250 reduces JTAG bus traffic).
+  --dwell-ms FLOAT        Pause at 0 Hz at each mid-cycle turnaround in ms
+                          (default: 0.0).
+  --cycle-delay-ms FLOAT  Pause at 0 Hz between completed cycles in ms
+                          (default: same as --dwell-ms).
+  --timeout FLOAT         Per-leg timeout in seconds in encoder mode before
+                          aborting (default: max(15.0, 2 * rotations / speed + 5.0)).
+  --dry-run               Verify RAM images and print the run configuration only.
+
+
+Persistent Server & Connection Lifecycle
+----------------------------------------
+1. Booting a persistent session (--keep-server):
+   - Stores runtime state and Eclipse workspace cache in %TEMP%\orca-ti-dss-<hash>
+     per project path and --port, so Eclipse OSGi metadata is reused across boots.
+   - The first cold boot starts the TI DSS server (~20-45 s), uploads RAM in
+     4 KB chunks, and performs drive initialization/calibration once (~15-25 s).
+   - On exit (including Ctrl+C once the motor stops cleanly), Python closes its
+     sockets. TI TestServer automatically halts CPU1 and CPU2 while keeping RAM
+     contents, symbols, and the DSS listeners alive.
+2. Reattaching on subsequent runs (automatic warm resume):
+   - Running oscillate_motor.py again (with or without --keep-server) detects
+     the listening DSS server on --port / --port+1, verifies the RAM images,
+     confirms both cores remain initialized, resumes CPU2 and CPU1, checks
+     advancing ISR counters, and begins motion in ~1-2 seconds.
+   - If the board was power-cycled while the DSS server stayed running, Python
+     automatically detects the reset and re-stages/re-initializes using the
+     already-running DSS server (skipping the 20-45 s DSS server startup).
+   - Running without --keep-server when a persistent server is ALREADY active
+     does NOT stop that existing persistent server on exit.
+3. Shutting down a persistent connection:
+   - Run: py -3 oscillate_motor.py --stop-server
+   - Pass --port PORT if you started the persistent server on a non-default port.
+   - Note: If you started the server via motor_control.bat ("2 - Boot RAM"),
+     stop it from motor_control.bat ("4 - Stop the server" or "Q").
+   - Always run --stop-server before disconnecting the XDS110 or closing out a
+     bench session, and before launching motor_control.bat on the same port.
+   - If a JTAG communication error (-1135 / 0x200000) occurs mid-run, switch
+     off motor supply power immediately, run --stop-server, power-cycle the
+     board, and then start fresh.
+>>>>>>> Stashed changes
 
 
 What Happens During a Run

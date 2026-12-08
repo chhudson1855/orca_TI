@@ -145,6 +145,23 @@ Choose **2 — Boot RAM**, then **6 — Easy Controls for M2**. Verify the initi
 target is **1 Hz** before pressing **1 — Start**. Use `motor_control.bat` for
 the original axis calibrations and the standard M1/M2 selector.
 
+### Oscillate M1 and M2 together
+
+From the `ti_motor_control` directory, run:
+
+```powershell
+python oscillate_motor.py --motor both --stroke-s 0.7 --speed 5 --cycles 1
+```
+
+Use the standard RAM profile with its calibrated M1 and M2 assemblies. Add
+`--m2-invert` for a mirrored M2 or `--dry-run` to verify the images and preview
+the command without connecting. Both motors use timed strokes. The stroke timer
+starts after both controllers report online. A fault or an offline controller
+ends the run and requests a stop on both motors.
+
+In `motor_control.bat`, choose **2 — Boot RAM**, then **8 — Oscillate M1 and M2**
+for one cycle at 5 Hz with a 0.6-second stroke in each direction.
+
 | Key | Action |
 | --- | --- |
 | `1` | Start the selected motor at the displayed speed target. |
@@ -182,11 +199,39 @@ starting again.
 
 When `0x1000` appears, use **4** before exiting the session to capture the
 encoder details. A **SPI framing fault** of 1 means the shared bus lost frame
-alignment. **Feedback lost during run** of 1 means the controller saw a
-continuous streak of rejected frames while active. The CRC error counter
-starts at zero at boot and wraps after 65,535. Compare readings to see
-whether errors are accumulating.
+alignment. **Feedback lost during run** of 1 means the controller rejected
+feedback while active. The CRC error counter starts at zero at boot and wraps
+after 65,535. Compare readings to see whether errors are accumulating.
 Changing speed with **3** updates the current run. Use **1** to start from idle.
+
+### M1 speed surge bench profile
+
+The retained 2 Hz run log shows the requested speed was written and read back.
+Replaying the archived angle observer with one synthetic 90° encoder step
+produced an apparent 25 Hz reading on otherwise stationary input.
+The M1 bench build feeds the speed loop with
+signed encoder travel over 5 ms. The firmware rejects implausible single-frame
+steps before they reach commutation, and stops M1 if the measured speed exceeds
+the larger of the requested and ramped magnitudes by 1.5 Hz. This build accepts
+signed targets up to 5 electrical Hz and starts with a 1 Hz target.
+
+Build with the installed TI C2000 compiler, then open the M1 bench profile:
+
+```powershell
+python scripts/superomegatests/ram_test/build_ram.py --m1-speed-control --compiler C:/ti/ccs1281/ccs/tools/compiler/ti-cgt-c2000_22.6.1.LTS
+.\motor_control.bat -M1SpeedControl
+```
+
+In the launcher, choose **2 — Boot RAM**, then **6 — Easy Controls**. Compare
+**4 — Show live readings** at 1 Hz and 2 Hz with an independent shaft-speed
+measurement. With one pole pair, the expected steady speeds are 60 and 120 RPM.
+Fault `0x0800` indicates measured overspeed. Fault `0x1000` indicates a feedback
+failure, including an implausible encoder step. Fault `0x2000` in this profile
+indicates an out-of-range target. The older angle-observer reading remains
+available in CCS as `motorVars_M1.speedMT6826S_Hz`.
+
+The bench profile has passed offline tests. Shaft tracking above 1 Hz and the
+cause of the reported physical surge still need an instrumented bench run.
 
 ## Initialize the drives and open the M1 prompt
 

@@ -3,17 +3,38 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 import json
+import logging
 import math
 from pathlib import Path
 import subprocess
 import time
 
 from ._ram_images import check_pair
+<<<<<<< Updated upstream
 from .controller import SUPPORTED_MOTORS
 from .ram import ROOT, _connect_halted, load_settings, managed_dss_server, open_ram_motor, stage
+=======
+from .controller import (
+    ENCODER_FEEDBACK_FAULT,
+    RUN_REQUEST,
+    SUPPORTED_MOTORS,
+    format_encoder_fault,
+    wait_restart_delay,
+)
+from .ram import (
+    ROOT,
+    load_settings,
+    open_or_boot_ram_motor,
+    open_or_boot_ram_motors,
+    open_ram_motor,
+    open_ram_motors,
+    stop_dss_server,
+)
+>>>>>>> Stashed changes
 
 COUNTS_PER_TURN = 32768
 HALF_TURN_COUNTS = COUNTS_PER_TURN // 2
+LOGGER = logging.getLogger(__name__)
 
 
 def unwrap_encoder_delta(now, prev):
@@ -30,13 +51,20 @@ def resolve_ram_directory(directory=None, *, moved_m2=False):
 
 
 @contextmanager
+<<<<<<< Updated upstream
 def managed_ram_motor(*, directory, port, ccs_root, motor, staged=False):
     """Open an initialized MotorController, optionally booting and stopping the DSS server."""
+=======
+def managed_ram_motor(*, directory, port, ccs_root, motor, staged=False, keep_server=False, clear_faults=False):
+    """Open an initialized MotorController, reusing an active DSS server or booting one."""
+    extra = {"clear_faults": True} if clear_faults else {}
+>>>>>>> Stashed changes
     if staged:
-        with open_ram_motor(directory=directory, port=port, restore_settings=True, motor=motor) as ctrl:
+        with open_ram_motor(directory=directory, port=port, restore_settings=True, motor=motor, **extra) as ctrl:
             yield ctrl
         return
 
+<<<<<<< Updated upstream
     images = check_pair(directory)
     with managed_dss_server(prefix="orca-oscillate-", ccs_root=ccs_root, port=port):
         with ExitStack() as stack:
@@ -45,6 +73,55 @@ def managed_ram_motor(*, directory, port, ccs_root, motor, staged=False):
             stage(cpu1, cpu2, images)
         with open_ram_motor(directory=directory, port=port, restore_settings=True, motor=motor) as ctrl:
             yield ctrl
+=======
+    with open_or_boot_ram_motor(
+        directory=directory,
+        port=port,
+        ccs_root=ccs_root,
+        restore_settings=True,
+        motor=motor,
+        keep_server=keep_server,
+        **extra,
+    ) as ctrl:
+        yield ctrl
+
+
+@contextmanager
+def managed_ram_motors(*, directory, port, ccs_root, motors, staged=False, keep_server=False, clear_faults=False):
+    """Open initialized MotorControllers for one or more CPU1 channels."""
+    if len(motors) == 1:
+        with managed_ram_motor(
+            directory=directory,
+            port=port,
+            ccs_root=ccs_root,
+            motor=motors[0],
+            staged=staged,
+            keep_server=keep_server,
+            clear_faults=clear_faults,
+        ) as ctrl:
+            yield [ctrl]
+        return
+
+    if staged:
+        with open_ram_motors(
+            directory=directory, port=port, restore_settings=True, motors=motors,
+            clear_faults=clear_faults,
+        ) as ctrls:
+            yield ctrls
+        return
+
+    extra = {"clear_faults": True} if clear_faults else {}
+    with open_or_boot_ram_motors(
+        directory=directory,
+        port=port,
+        ccs_root=ccs_root,
+        restore_settings=True,
+        motors=motors,
+        keep_server=keep_server,
+        **extra,
+    ) as ctrls:
+        yield ctrls
+>>>>>>> Stashed changes
 
 
 def _check_fault(motor):
@@ -226,27 +303,118 @@ def oscillate_timed(
         raise ValueError("fault_poll_s must be >= 0")
     between_delay_s = dwell_s if cycle_delay_s is None else cycle_delay_s
 
+<<<<<<< Updated upstream
     def wait_checking_faults(duration_s):
         _check_fault(motor)
         if duration_s <= 0:
             return
+=======
+    motors = list(motor) if isinstance(motor, (list, tuple)) else [motor]
+    if not motors:
+        raise ValueError("At least one motor is required")
+    paired = len(motors) > 1
+    signs = {}
+    for item in motors:
+        if item.motor in signs:
+            raise ValueError(f"Duplicate motor {item.motor}")
+        sign = float((direction_signs or {}).get(item.motor, 1.0))
+        if sign not in (-1.0, 1.0):
+            raise ValueError(f"Direction sign for {item.motor} must be 1 or -1")
+        signs[item.motor] = sign
+
+    def set_all(signed_hz):
+        for item in motors:
+            item.set_velocity(signed_hz * signs[item.motor])
+
+    def stop_all(targets):
+        if not paired:
+            for item in targets:
+                item.stop()
+            return
+        errors = []
+        # Clear both requests before waiting for either axis to go inactive.
+        for item in targets:
+            try:
+                item._request_run(False)
+            except (OSError, RuntimeError) as error:
+                errors.append(f"{item.motor}: {error}")
+        for item in targets:
+            try:
+                item._wait_stopped()
+            except (OSError, RuntimeError) as error:
+                errors.append(f"{item.motor}: {error}")
+        if errors:
+            raise RuntimeError("Motor stop failed. Switch off motor supply power. " + " | ".join(errors))
+
+    def wait_until_online():
+        deadline = time.monotonic() + 1.0
+        while True:
+            offline = []
+            for item in motors:
+                _check_fault(item)
+                if not item.get("flagRunIdentAndOnLine"):
+                    offline.append(item.motor)
+            if not offline:
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{', '.join(offline)} did not come online after the run request")
+            time.sleep(0.01)
+
+    def check_motion():
+        for item in motors:
+            _check_fault(item)
+            if paired and not item.get("flagRunIdentAndOnLine"):
+                raise RuntimeError(f"{item.motor} went offline during the paired run")
+
+    def wait_checking_faults(duration_s):
+>>>>>>> Stashed changes
         deadline = time.monotonic() + duration_s
+        check_motion()
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             step = remaining if fault_poll_s <= 0 else min(fault_poll_s, remaining)
             time.sleep(step)
+<<<<<<< Updated upstream
             _check_fault(motor)
+=======
+            check_motion()
+>>>>>>> Stashed changes
 
     started = False
     completed_cycles = 0
     try:
+<<<<<<< Updated upstream
         motor.set_velocity(speed_hz)
         motor.start()
         started = True
         if on_event:
             on_event("start", {"cycle": 1, "direction": 1.0, "speed_hz": speed_hz, "stroke_s": stroke_s})
+=======
+        if paired:
+            for item in motors:
+                if item.get(RUN_REQUEST) or item.get("flagRunIdentAndOnLine"):
+                    raise RuntimeError(f"{item.motor} already has a run request or is online")
+                try:
+                    item._check_start_ready()
+                except (RuntimeError, ValueError) as error:
+                    raise type(error)(f"{item.motor}: {error}") from error
+        set_all(speed_hz)
+        for item in motors:
+            started.append(item)
+            if paired:
+                item._request_run(True)
+            else:
+                item.start()
+        if paired:
+            wait_until_online()
+        if on_event:
+            start_info = {"cycle": 1, "direction": 1.0, "speed_hz": speed_hz, "stroke_s": stroke_s}
+            if paired:
+                start_info["motors"] = [item.motor for item in motors]
+            on_event("start", start_info)
+>>>>>>> Stashed changes
         while True:
             wait_checking_faults(stroke_s)
             if on_event:
@@ -269,16 +437,31 @@ def oscillate_timed(
                     "stroke_s": stroke_s,
                     "speed_hz": speed_hz,
                 }
+<<<<<<< Updated upstream
+=======
+                if paired:
+                    summary["motors"] = [item.motor for item in motors]
+                else:
+                    summary["motor"] = motors[0].motor
+                return summary
+>>>>>>> Stashed changes
             if between_delay_s > 0:
                 motor.set_velocity(0.0)
                 wait_checking_faults(between_delay_s)
             motor.set_velocity(speed_hz)
     except BaseException:
+<<<<<<< Updated upstream
         if started:
             try:
                 motor.stop()
             except (OSError, RuntimeError):
                 pass
+=======
+        try:
+            stop_all(started)
+        except (OSError, RuntimeError) as error:
+            LOGGER.error("%s", error)
+>>>>>>> Stashed changes
         raise
 
 
@@ -291,7 +474,7 @@ def build_parser():
     parser.add_argument("--speed", type=float, default=5.0,
                         help="Velocity magnitude in electrical Hz (default: 5.0)")
     parser.add_argument("--timed", action="store_true",
-                        help="Use timed strokes instead of JTAG encoder unwrapping (recommended at 5+ Hz)")
+                        help="Use timed strokes (automatic when both motors are selected)")
     parser.add_argument("--stroke-s", type=float,
                         help="Seconds per stroke (implies --timed; default in --timed is rotations / speed)")
     parser.add_argument("--motor", type=str.upper, choices=SUPPORTED_MOTORS, default="M1",
@@ -319,7 +502,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     motor_name = "M2" if args.moved_m2 else args.motor
     directory = resolve_ram_directory(args.directory, moved_m2=args.moved_m2)
+<<<<<<< Updated upstream
     timed_mode = args.timed or args.stroke_s is not None
+=======
+    timed_mode = args.timed or args.stroke_s is not None or len(motors) > 1 or args.m2_invert
+>>>>>>> Stashed changes
 
     if not math.isfinite(args.rotations) or args.rotations <= 0:
         parser.error("--rotations must be positive")

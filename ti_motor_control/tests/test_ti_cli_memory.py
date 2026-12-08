@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ti_motor import MotorController
-from ti_motor import cli, controller
+from ti_motor import cli, controller, oscillate, ram
 from ti_motor._dss import DSSClient
 
 
@@ -74,6 +74,48 @@ class TiMotorTests(unittest.TestCase):
     def setUp(self):
         self.target = FakeTarget()
         self.motor = MotorController(self.target, "example.out")
+
+    def test_paired_run_writes_both_distinct_axes_on_one_dss_client(self):
+        targets = {"M1": self.target, "M2": FakeTarget(offset=0x3000)}
+        writes = []
+
+        def execute(command):
+            name = command["name"]
+            if name == "resolveAddresses":
+                return targets[command.get("motor", "M1")].execute(command)
+            if name in ("readData", "writeData"):
+                motor = "M1" if command["address"] < 0x3000 else "M2"
+                target = targets[motor]
+                if name == "writeData":
+                    if command["address"] == target.fields[controller.RUN_REQUEST]["address"]:
+                        writes.append((motor, controller.RUN_REQUEST, command["value"]))
+                        target.seed("flagRunIdentAndOnLine", command["value"])
+                    elif command["address"] == target.fields["speedRef_Hz"]["address"]:
+                        speed = struct.unpack("<f", command["value"].to_bytes(4, "little"))[0]
+                        writes.append((motor, "speedRef_Hz", speed))
+                return target.execute(command)
+            return self.target.execute(command)
+
+        client = Mock()
+        client.execute.side_effect = execute
+        motors = ram._resolve_controllers(client, "example.out", ("M1", "M2"))
+        clock = itertools.count(0.0, 0.1)
+        with patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)):
+            summary = oscillate.oscillate_timed(motors, stroke_s=0.2, direction_signs={"M2": -1})
+
+        self.assertEqual(summary["motors"], ["M1", "M2"])
+        self.assertEqual(writes, [
+            ("M1", "speedRef_Hz", 5.0), ("M2", "speedRef_Hz", -5.0),
+            ("M1", controller.RUN_REQUEST, 1), ("M2", controller.RUN_REQUEST, 1),
+            ("M1", "speedRef_Hz", -5.0), ("M2", "speedRef_Hz", 5.0),
+            ("M1", controller.RUN_REQUEST, 0), ("M2", controller.RUN_REQUEST, 0),
+        ])
+
+    def test_paired_resolution_rejects_aliased_control_addresses(self):
+        with self.assertRaisesRegex(RuntimeError, "same flagEnableRunAndIdentify address"):
+            ram._resolve_controllers(self.target, "example.out", ("M1", "M2"))
+        self.assertEqual(self.target.writes, [])
 
     def test_velocity_current_and_run_round_trip(self):
         self.motor.set_velocity(-15.0)

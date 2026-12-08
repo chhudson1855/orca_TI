@@ -1,10 +1,11 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('menu', 'check', 'boot', 'operate', 'easy', 'stop')]
+    [ValidateSet('menu', 'check', 'boot', 'operate', 'easy', 'oscillate-both', 'stop')]
     [string]$Action = 'menu',
     [ValidateSet('M1', 'M2')]
     [string]$Motor = 'M1',
-    [switch]$M2MovedFromM1
+    [switch]$M2MovedFromM1,
+    [switch]$M1SpeedControl
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,10 +16,16 @@ $port = [int]$settings.Port
 if ($port -lt 1024 -or $port -gt 65534) { throw 'Port must be between 1024 and 65534.' }
 $serverScript = Join-Path $packageRoot 'scripts\superomegatests\start_ti_server.ps1'
 $benchScript = Join-Path $packageRoot 'scripts\superomegatests\ram_test\bench_ram.py'
+$oscillateScript = Join-Path $packageRoot 'oscillate_motor.py'
 $imageCheck = Join-Path $packageRoot 'scripts\superomegatests\ram_test\check_images.py'
 $ccxml = Join-Path $packageRoot 'build\ti-bringup\target-cjtag.ccxml'
 $ramDirectory = Join-Path $packageRoot 'build\ti-ram'
 $runtimeIdentity = $packageRoot
+if ($M1SpeedControl) {
+    if ($M2MovedFromM1 -or $Motor -eq 'M2') { throw 'The speed-control bench profile requires the standard M1 assembly.' }
+    $ramDirectory = Join-Path $packageRoot 'build\ti-ram-m1-speed'
+    $runtimeIdentity = "$packageRoot|m1-speed-control"
+}
 if ($M2MovedFromM1) {
     $Motor = 'M2'
     $ramDirectory = Join-Path $packageRoot 'build\ti-ram-m2-moved'
@@ -36,20 +43,27 @@ $pythonArgs = @()
 function Find-Python {
     if ($script:pythonCommand) { return }
     if ($settings.PythonExe) {
-        $script:pythonCommand = (Get-Command -Name ([string]$settings.PythonExe) -ErrorAction Stop).Source
-    } elseif (Get-Command py.exe -ErrorAction SilentlyContinue) {
-        $script:pythonCommand = (Get-Command py.exe).Source
-        $script:pythonArgs = @('-3')
-    } elseif (Get-Command python.exe -ErrorAction SilentlyContinue) {
-        $script:pythonCommand = (Get-Command python.exe).Source
+        $candidates = Get-Command -Name ([string]$settings.PythonExe) -ErrorAction Stop
     } else {
-        throw 'Python was not found. Set PythonExe in settings.json to a Python 3.10+ executable.'
+        $pythonNames = @('py.exe', 'python.exe', 'python3.exe', 'python3.*.exe')
+        $candidates = Get-Command -Name $pythonNames -All -CommandType Application -ErrorAction SilentlyContinue
     }
-    & $script:pythonCommand @script:pythonArgs -c 'import sys; print(sys.version); sys.exit(0 if sys.version_info >= (3,10) else 1)'
-    if ($LASTEXITCODE -ne 0) {
-        $script:pythonCommand = $null
-        throw 'Python 3.10+ is required. Set PythonExe in settings.json to the installed executable.'
+    foreach ($candidate in $candidates) {
+        $candidateArgs = @()
+        if ($candidate.Name -eq 'py.exe') { $candidateArgs = @('-3') }
+        try {
+            $version = & $candidate.Source @candidateArgs -c 'import sys; print(sys.version); sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>$null
+        } catch {
+            continue
+        }
+        if ($LASTEXITCODE -eq 0) {
+            $script:pythonCommand = $candidate.Source
+            $script:pythonArgs = $candidateArgs
+            Write-Host $version
+            return
+        }
     }
+    throw 'Python 3.10+ is required. Set PythonExe in settings.json to the installed executable.'
 }
 
 function Test-Setup {
@@ -59,6 +73,7 @@ function Test-Setup {
         throw "DSS was not found at $dss. Update CcsRoot in settings.json."
     }
     if ($M2MovedFromM1) { Write-Host 'RAM profile: original M1 motor and encoder on M2 (1 Hz initial target).' }
+    if ($M1SpeedControl) { Write-Host 'RAM profile: M1 speed-control bench build (1 Hz initial target, 5 Hz target limit).' }
     & $script:pythonCommand @script:pythonArgs -u $imageCheck $ramDirectory
     if ($LASTEXITCODE -ne 0) { throw 'RAM image validation failed.' }
     & $serverScript -Ccxml $ccxml -CcsRoot $ccsRoot -Port $port -RuntimeDirectory $runtime -PrepareOnly
@@ -104,6 +119,17 @@ function Invoke-Operation([string]$SelectedAction) {
         }
         'operate' { Start-ControlSession 'controls' $Motor }
         'easy' { Start-ControlSession 'easy' $Motor }
+        'oscillate-both' {
+            if ($M2MovedFromM1 -or $M1SpeedControl) { throw 'Use motor_control.bat with the standard M1 and M2 calibrations.' }
+            Find-Python
+            try {
+                & $script:pythonCommand @script:pythonArgs -u $oscillateScript --staged --motor both --port $port --directory $ramDirectory
+                if ($LASTEXITCODE -ne 0) { throw 'M1 and M2 oscillation failed. See the messages above.' }
+            } finally {
+                Stop-Server
+            }
+            Write-Host 'Control session ended. Use Boot RAM again for the next session.'
+        }
         'stop' {
             Write-Host 'Finish motor control with exit before stopping the server. Use the bench supply stop if communication is lost.'
             Stop-Server
@@ -125,7 +151,10 @@ try {
         Write-Host '4  Stop the server'
         Write-Host '5  Show operating instructions'
         Write-Host "6  Easy Controls for $Motor"
-        if (!$M2MovedFromM1) { Write-Host '7  Select motor (M1 / M2)' }
+        if (!$M2MovedFromM1 -and !$M1SpeedControl) {
+            Write-Host '7  Select motor (M1 / M2)'
+            Write-Host '8  Oscillate M1 and M2 (one cycle at 5 Hz)'
+        }
         Write-Host 'Q  Quit'
         $selection = Read-Host 'Select'
         if ($selection -eq 'q') {
@@ -143,7 +172,12 @@ try {
                 '4' { Invoke-Operation 'stop' }
                 '5' { Get-Content -LiteralPath (Join-Path $packageRoot 'README.md') | Out-Host -Paging }
                 '6' { Invoke-Operation 'easy' }
+                '8' { Invoke-Operation 'oscillate-both' }
                 '7' {
+                    if ($M1SpeedControl) {
+                        Write-Host 'This speed-control bench profile selects M1.'
+                        break
+                    }
                     if ($M2MovedFromM1) {
                         Write-Host 'This launcher selects M2 for the moved assembly. Use motor_control.bat to choose either motor.'
                         break

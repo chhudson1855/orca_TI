@@ -41,7 +41,22 @@ class FakeMotor:
         self.running = False
         self.stopped += 1
 
+    def _check_start_ready(self):
+        if self.fault or self.latched_fault:
+            raise ValueError("Cannot start with faults")
+
+    def _request_run(self, enabled):
+        if enabled:
+            self.start()
+        else:
+            self.stop()
+
+    def _wait_stopped(self):
+        assert not self.running
+
     def get(self, field):
+        if field in ("flagRunIdentAndOnLine", "flagEnableRunAndIdentify"):
+            return self.running
         if field == "faultMtrNow":
             return self.fault
         if field == "faultMtrUse":
@@ -241,6 +256,500 @@ class OscillateTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("-Stop", calls[1][0])
 
+<<<<<<< Updated upstream
+=======
+    def test_open_or_boot_warm_resumes_without_restaging_or_stopping_server(self):
+        cpu1_reads = iter([100, 150, 0, 0, 0, 0, 24.0, 0.3, 1, 0])
+        cpu2_states = iter([
+            {"status": "OK", "initialized": 1, "isr": 10},
+            {"status": "OK", "initialized": 1, "isr": 10},
+            {"status": "OK", "initialized": 1, "isr": 20},
+        ])
+
+        class FakeClient:
+            def __init__(self, core):
+                self.core = core
+                self.commands = []
+
+            def open(self):
+                pass
+
+            def close(self):
+                pass
+
+            def execute(self, cmd):
+                self.commands.append(cmd["name"])
+                name = cmd["name"]
+                if name == "connect":
+                    return {"status": "FAIL", "message": "Target is already connected"}
+                if name == "inspect":
+                    return {"status": "OK", "connected": True, "halted": True, "pc": 0xA100}
+                if name == "verifyProgram":
+                    return {"status": "OK"}
+                if name == "ramStartupState" and self.core == "cpu2":
+                    return next(cpu2_states)
+                return {"status": "OK"}
+
+        cpu1_client = FakeClient("cpu1")
+        cpu2_client = FakeClient("cpu2")
+        fake_ctrl = Mock()
+        fake_ctrl.motor = "M1"
+        fake_ctrl.get.side_effect = lambda key: 1 if key == "flagInitializeDone" else next(cpu1_reads)
+        fake_ctrl._session.return_value = contextlib.nullcontext(fake_ctrl)
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+                patch.object(ram, "check_pair", return_value={"cpu1": (Path("cpu1.out"), b""), "cpu2": (Path("cpu2.out"), b"")}), \
+                patch.object(ram, "persistent_runtime_directory", return_value=Path(tmpdir)), \
+                patch.object(ram, "read_broker_info", return_value=None), \
+                patch.object(ram, "DSSClient", side_effect=[cpu1_client, cpu2_client]), \
+                patch.object(ram, "MotorController", return_value=fake_ctrl), \
+                patch.object(ram, "stage") as stage_mock, \
+                patch.object(ram.subprocess, "run") as run_mock, \
+                patch.object(ram.time, "sleep"):
+            ram._record_active_directory(tmpdir, Path(tmpdir) / "ram-dir")
+            with ram.open_or_boot_ram_motor(directory=Path(tmpdir) / "ram-dir", port=4444, keep_server=False) as ctrl:
+                self.assertIs(ctrl, fake_ctrl)
+        stage_mock.assert_not_called()
+        run_mock.assert_not_called()
+        self.assertIn("runAsynch", cpu1_client.commands)
+        self.assertIn("runAsynch", cpu2_client.commands)
+
+    def test_keep_server_survives_keyboard_interrupt_after_boot(self):
+        fake_ctrl = Mock()
+        fake_ctrl._session.return_value = contextlib.nullcontext(fake_ctrl)
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+                patch.object(ram, "check_pair", return_value={"cpu1": (Path("cpu1.out"), b""), "cpu2": (Path("cpu2.out"), b"")}), \
+                patch.object(ram, "persistent_runtime_directory", return_value=Path(tmpdir) / "runtime"), \
+                patch.object(ram, "read_broker_info", return_value=None), \
+                patch.object(ram, "DSSClient", side_effect=ConnectionRefusedError("closed")), \
+                patch.object(ram, "_connect_halted", side_effect=[Mock(), Mock()]), \
+                patch.object(ram, "stage"), \
+                patch.object(ram, "_initialize", return_value=fake_ctrl), \
+                patch.object(ram, "start_dss_server") as start_mock, \
+                patch.object(ram, "start_broker", return_value={"cpu1_port": 5001, "cpu2_port": 5002}) as broker_mock, \
+                patch.object(ram, "stop_dss_server") as stop_mock:
+            Path(tmpdir, "runtime").mkdir()
+            with self.assertRaises(KeyboardInterrupt):
+                with ram.open_or_boot_ram_motor(port=4444, keep_server=True):
+                    raise KeyboardInterrupt()
+        start_mock.assert_called_once()
+        broker_mock.assert_called_once()
+        stop_mock.assert_not_called()
+
+    def test_open_or_boot_reattaches_through_broker_without_halting_or_verify(self):
+        cpu1_reads = iter([100, 150, 0, 0, 0, 0, 24.0, 0.3, 1, 0])
+        cpu2_states = iter([
+            {"status": "OK", "initialized": 1, "isr": 10},
+            {"status": "OK", "initialized": 1, "isr": 10},
+            {"status": "OK", "initialized": 1, "isr": 20},
+        ])
+
+        class FakeClient:
+            def __init__(self, core):
+                self.core = core
+                self.commands = []
+
+            def open(self):
+                pass
+
+            def close(self):
+                pass
+
+            def execute(self, cmd):
+                self.commands.append(cmd["name"])
+                name = cmd["name"]
+                if name == "connect":
+                    return {"status": "OK"}
+                if name == "inspect":
+                    return {"status": "OK", "connected": True, "halted": False, "pc": 0xA100}
+                if name == "ramStartupState" and self.core == "cpu2":
+                    return next(cpu2_states)
+                return {"status": "OK"}
+
+        cpu1_client = FakeClient("cpu1")
+        cpu2_client = FakeClient("cpu2")
+        fake_ctrl = Mock()
+        fake_ctrl.motor = "M1"
+        fake_ctrl.get.side_effect = lambda key: 1 if key == "flagInitializeDone" else next(cpu1_reads)
+        fake_ctrl._session.return_value = contextlib.nullcontext(fake_ctrl)
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+                patch.object(ram, "check_pair", return_value={"cpu1": (Path("cpu1.out"), b""), "cpu2": (Path("cpu2.out"), b"")}), \
+                patch.object(ram, "persistent_runtime_directory", return_value=Path(tmpdir)), \
+                patch.object(ram, "read_broker_info", return_value={"cpu1_port": 5001, "cpu2_port": 5002}), \
+                patch.object(ram, "DSSClient", side_effect=[cpu1_client, cpu2_client]), \
+                patch.object(ram, "MotorController", return_value=fake_ctrl) as ctrl_cls, \
+                patch.object(ram, "stage") as stage_mock, \
+                patch.object(ram.time, "sleep"):
+            ram._record_active_directory(tmpdir, Path(tmpdir) / "ram-dir")
+            with ram.open_or_boot_ram_motor(directory=Path(tmpdir) / "ram-dir", port=4444) as ctrl:
+                self.assertIs(ctrl, fake_ctrl)
+        ctrl_cls.assert_called_once_with(cpu1_client, Path("cpu1.out"), motor="M1", verify=False)
+        self.assertNotIn("verifyProgram", cpu2_client.commands)
+        self.assertNotIn("runAsynch", cpu1_client.commands)
+        stage_mock.assert_not_called()
+
+    def test_broker_keeps_upstream_dss_sockets_open_across_client_disconnects(self):
+        upstream = Mock()
+        upstream.execute.side_effect = [
+            {"status": "OK"},
+            {"status": "OK", "value": 42},
+            {"status": "OK", "value": 99},
+        ]
+        with patch.object(_broker, "DSSClient", return_value=upstream):
+            bridge = _broker._CoreBridge(4444)
+        upstream.open.assert_called_once()
+
+        self.assertEqual(bridge.execute({"name": "connect"}), {"status": "OK"})
+        self.assertEqual(bridge.execute({"name": "readData"}), {"status": "OK", "value": 42})
+        # Second client connect does not re-open or re-send connect to upstream TestServer.
+        self.assertEqual(bridge.execute({"name": "connect"}), {"status": "OK"})
+        self.assertEqual(bridge.execute({"name": "readData"}), {"status": "OK", "value": 99})
+        self.assertEqual(upstream.execute.call_count, 3)
+        upstream.close.assert_not_called()
+
+        shutdown_mock = Mock()
+        handler = object.__new__(_broker._ProxyHandler)
+        handler.rfile = io.BytesIO(b'{"name": "connect"}\n{"name": "__shutdown__"}\n')
+        handler.wfile = io.BytesIO()
+        handler.server = Mock(bridge=bridge, on_shutdown=shutdown_mock)
+        handler.handle()
+        replies = [json.loads(line) for line in handler.wfile.getvalue().decode().splitlines()]
+        self.assertEqual(replies, [{"status": "OK"}, {"status": "OK"}])
+        shutdown_mock.assert_called_once()
+        bridge.close()
+        upstream.close.assert_called_once()
+
+    def test_stop_server_cli_stops_persistent_server(self):
+        with patch.object(oscillate, "stop_dss_server") as stop_mock:
+            exit_code = oscillate.main(["--stop-server", "--port", "4454"])
+        self.assertEqual(exit_code, 0)
+        stop_mock.assert_called_once_with(port=4454)
+
+    def test_clear_recoverable_faults_clears_feedback_lost_when_spi_ok(self):
+        ctrl = Mock()
+        ctrl.motor = "M1"
+        state = {"now": 0x1000, "use": 0x1000}
+
+        def get_field(name):
+            return state["now"] if name == "faultMtrNow" else state["use"]
+
+        def set_field(name, val):
+            if name == "flagClearFaults" and val == 1:
+                state["now"] = 0
+                state["use"] = 0
+
+        ctrl.get.side_effect = get_field
+        ctrl.set.side_effect = set_field
+        ctrl.get_encoder_status.return_value = {"spi_framing_fault": 0, "feedback_lost_while_running": 1}
+
+        ram._clear_recoverable_faults(ctrl)
+        ctrl.set.assert_called_once_with("flagClearFaults", 1)
+
+        ctrl.get_encoder_status.return_value = {"spi_framing_fault": 1, "feedback_lost_while_running": 1}
+        state["now"] = 0x1000
+        with self.assertRaisesRegex(RuntimeError, "spi_framing_fault=1"):
+            ram._clear_recoverable_faults(ctrl)
+
+    def test_cli_waits_for_restart_delay_before_starting(self):
+        motor = FakeMotor()
+        wait_ticks = iter([100, 0])
+
+        def fake_get(field):
+            if field == "stopWaitTimeCnt":
+                return next(wait_ticks)
+            return 0
+
+        motor.get = fake_get
+        session = Mock(return_value=contextlib.nullcontext(motor))
+        clock = itertools.count(0.0, 0.5)
+        with patch.object(oscillate, "open_or_boot_ram_motor", session), \
+                patch("ti_motor.controller.time.sleep"), \
+                patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            exit_code = oscillate.main(["--stroke-s", "0.5", "--cycles", "1"])
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Waiting", output.getvalue())
+        self.assertIn('"completed_cycles": 1', output.getvalue())
+
+    def test_cli_reports_crc_errors_delta_in_summary(self):
+        motor = FakeMotor()
+        motor.get_encoder_status = Mock(side_effect=[{"crc_errors": 10}, {"crc_errors": 14}])
+        session = Mock(return_value=contextlib.nullcontext(motor))
+        clock = itertools.count(0.0, 0.5)
+        with patch.object(oscillate, "open_or_boot_ram_motor", session), \
+                patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            exit_code = oscillate.main(["--stroke-s", "0.5", "--cycles", "1"])
+        self.assertEqual(exit_code, 0)
+        self.assertIn('"crc_errors_delta": 4', output.getvalue())
+
+    def test_dual_motor_timed_oscillation_with_m2_invert(self):
+        m1 = FakeMotor()
+        m2 = FakeMotor()
+        m2.motor = "M2"
+        clock = itertools.count(0.0, 0.25)
+        with patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)):
+            result = oscillate.oscillate_timed(
+                [m1, m2],
+                stroke_s=0.5,
+                cycles=2,
+                speed_hz=5.0,
+                dwell_s=0.0,
+                cycle_delay_s=0.5,
+                direction_signs={"M2": -1.0},
+            )
+        self.assertEqual(result["motors"], ["M1", "M2"])
+        self.assertEqual(result["completed_cycles"], 2)
+        self.assertEqual(m1.started, 1)
+        self.assertEqual(m2.started, 1)
+        self.assertEqual(m1.stopped, 1)
+        self.assertEqual(m2.stopped, 1)
+        self.assertEqual(m1.velocity_history, [5.0, -5.0, 0.0, 5.0, -5.0])
+        self.assertEqual(m2.velocity_history, [-5.0, 5.0, -0.0, -5.0, 5.0])
+
+    def test_dual_motor_fault_on_m2_stops_both_motors(self):
+        m1 = FakeMotor()
+        m2 = FakeMotor()
+        m2.motor = "M2"
+        clock = itertools.count(0.0, 0.05)
+        checks = [0]
+
+        def m2_get(field):
+            if field == "faultMtrNow":
+                checks[0] += 1
+                if checks[0] >= 3:
+                    return 0x1000
+            return FakeMotor.get(m2, field)
+
+        m2.get = m2_get
+        with patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)):
+            with self.assertRaisesRegex(RuntimeError, "M2 fault during motion: 0x1000"):
+                oscillate.oscillate_timed([m1, m2], stroke_s=0.5, cycles=0, speed_hz=5.0, fault_poll_s=0.05)
+        self.assertEqual(m1.stopped, 1)
+        self.assertEqual(m2.stopped, 1)
+
+    def test_dual_motor_cli_validation_and_dry_run(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            oscillate.main(["--moved-m2", "--motor", "both", "--stroke-s", "0.5"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            oscillate.main(["--motor", "M1", "--m2-invert", "--stroke-s", "0.5"])
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            exit_code = oscillate.main(["--dry-run", "--motor", "both", "--m2-invert", "--stroke-s", "0.7"])
+        self.assertEqual(exit_code, 0)
+        text = output.getvalue()
+        payload = json.loads(text[text.index("{"):])
+        self.assertEqual(payload["motors"], ["M1", "M2"])
+        self.assertTrue(payload["m2_invert"])
+        self.assertEqual(payload["stroke_s"], 0.7)
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(oscillate.main(["--dry-run", "--motor", "both"]), 0)
+        text = output.getvalue()
+        self.assertEqual(json.loads(text[text.index("{"):])["stroke_s"], 0.6)
+
+    def test_m2_preflight_failure_leaves_both_motors_idle(self):
+        m1, m2 = FakeMotor(), FakeMotor()
+        m2.motor = "M2"
+        m2.fault = 0x1000
+        with self.assertRaisesRegex(ValueError, "M2: Cannot start"):
+            oscillate.oscillate_timed([m1, m2], stroke_s=0.5)
+        for motor in (m1, m2):
+            self.assertEqual(motor.started, 0)
+            self.assertEqual(motor.velocity_history, [])
+
+    def test_m2_that_never_comes_online_cannot_report_completed_cycle(self):
+        m1, m2 = FakeMotor(), FakeMotor()
+        m2.motor = "M2"
+        m2.start = Mock()
+        on_event = Mock()
+        clock = itertools.count(0.0, 0.25)
+        with patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)), \
+                self.assertRaisesRegex(RuntimeError, "M2 did not come online"):
+            oscillate.oscillate_timed([m1, m2], stroke_s=0.5, on_event=on_event)
+        on_event.assert_not_called()
+        self.assertEqual((m1.stopped, m2.stopped), (1, 1))
+
+    def test_m2_going_offline_without_a_fault_stops_m1_too(self):
+        m1, m2 = FakeMotor(), FakeMotor()
+        m2.motor = "M2"
+
+        def go_offline(event, info):
+            if event == "start":
+                m2.running = False
+
+        with self.assertRaisesRegex(RuntimeError, "M2 went offline"):
+            oscillate.oscillate_timed([m1, m2], stroke_s=0.5, on_event=go_offline)
+        self.assertEqual((m1.stopped, m2.stopped), (1, 1))
+
+    def test_stop_requests_reach_both_axes_before_waiting_after_failed_m2_write(self):
+        m1, m2 = FakeMotor(), FakeMotor()
+        m2.motor = "M2"
+
+        def request_m2(enabled):
+            FakeMotor._request_run(m2, enabled)
+            if enabled:
+                raise OSError("M2 write acknowledgement lost")
+
+        m2._request_run = request_m2
+        m1._wait_stopped = lambda: self.assertFalse(m2.running)
+        with self.assertRaisesRegex(OSError, "M2 write acknowledgement lost"):
+            oscillate.oscillate_timed([m1, m2], stroke_s=0.5)
+        self.assertEqual((m1.stopped, m2.stopped), (1, 1))
+
+    def test_m2_interrupt_counter_must_advance(self):
+        m1, m2 = Mock(motor="M1"), Mock(motor="M2")
+        m1.get.side_effect = [100, 150, 0, 0, 0, 0, 24.0, 0.3]
+        m2.get.return_value = 200
+        with patch.object(ram.time, "sleep"), \
+                patch.object(ram, "_command", side_effect=[{"isr": 1}, {"isr": 2}]), \
+                self.assertRaisesRegex(RuntimeError, "M2 interrupt counter did not advance"):
+            ram._verify_idle_and_isr([m1, m2], Mock())
+
+    def test_open_or_boot_ram_motors_through_broker_shares_cpu1_and_restores_both(self):
+        cpu1_reads = iter([100, 200, 150, 250, 0, 0, 0, 0, 24.0, 0.3, 0, 0, 0, 0, 24.0, 0.3, 1, 1, 0])
+        cpu2_states = iter([
+            {"status": "OK", "initialized": 1, "isr": 10},
+            {"status": "OK", "initialized": 1, "isr": 10},
+            {"status": "OK", "initialized": 1, "isr": 20},
+        ])
+
+        class FakeClient:
+            def __init__(self, core):
+                self.core = core
+
+            def open(self):
+                pass
+
+            def close(self):
+                pass
+
+            def execute(self, cmd):
+                if cmd["name"] == "connect":
+                    return {"status": "OK"}
+                if cmd["name"] == "inspect":
+                    return {"status": "OK", "connected": True, "halted": False, "pc": 0xA100}
+                if cmd["name"] == "ramStartupState" and self.core == "cpu2":
+                    return next(cpu2_states)
+                return {"status": "OK"}
+
+        m1_ctrl = Mock(motor="M1")
+        m2_ctrl = Mock(motor="M2")
+        control_fields = ("flagEnableRunAndIdentify", "speedRef_Hz", "flagRunIdentAndOnLine", "ISRCount")
+        m1_ctrl.fields = {key: (0x2100 + i,) for i, key in enumerate(control_fields)}
+        m2_ctrl.fields = {key: (0x2200 + i,) for i, key in enumerate(control_fields)}
+        m1_ctrl.get.side_effect = lambda key: 1 if key == "flagInitializeDone" else next(cpu1_reads)
+        m2_ctrl.get.side_effect = lambda key: 1 if key == "flagInitializeDone" else next(cpu1_reads)
+        m1_ctrl._session.return_value = contextlib.nullcontext(m1_ctrl)
+        m2_ctrl._session.return_value = contextlib.nullcontext(m2_ctrl)
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+                patch.object(ram, "check_pair", return_value={"cpu1": (Path("cpu1.out"), b""), "cpu2": (Path("cpu2.out"), b"")}), \
+                patch.object(ram, "persistent_runtime_directory", return_value=Path(tmpdir)), \
+                patch.object(ram, "read_broker_info", return_value={"cpu1_port": 5001, "cpu2_port": 5002}), \
+                patch.object(ram, "DSSClient", side_effect=[FakeClient("cpu1"), FakeClient("cpu2")]), \
+                patch.object(ram, "MotorController", side_effect=[m1_ctrl, m2_ctrl]) as ctrl_cls, \
+                patch.object(ram.time, "sleep"):
+            ram._record_active_directory(tmpdir, Path(tmpdir) / "ram-dir")
+            with ram.open_or_boot_ram_motors(
+                directory=Path(tmpdir) / "ram-dir",
+                port=4444,
+                motors=("M1", "M2"),
+            ) as ctrls:
+                self.assertEqual(ctrls, [m1_ctrl, m2_ctrl])
+        self.assertEqual(ctrl_cls.call_count, 2)
+        m1_ctrl._session.assert_called_once_with(restore_settings=False)
+        m2_ctrl._session.assert_called_once_with(restore_settings=False)
+
+    def test_disconnected_target_reports_recovery_instructions_instead_of_halt_error(self):
+        class DisconnectedClient:
+            def __init__(self):
+                self.connect_calls = 0
+
+            def open(self):
+                pass
+
+            def close(self):
+                pass
+
+            def execute(self, cmd):
+                if cmd["name"] == "inspect":
+                    return {"status": "OK", "connected": False, "halted": None, "pc": None}
+                if cmd["name"] == "connect":
+                    self.connect_calls += 1
+                    if self.connect_calls == 1 and not cmd.get("force"):
+                        return {"status": "OK"}
+                    return {"status": "FAIL", "message": "Error -1135"}
+                return {"status": "OK"}
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+                patch.object(ram, "check_pair", return_value={"cpu1": (Path("cpu1.out"), b""), "cpu2": (Path("cpu2.out"), b"")}), \
+                patch.object(ram, "persistent_runtime_directory", return_value=Path(tmpdir)), \
+                patch.object(ram, "read_broker_info", return_value={"cpu1_port": 5001, "cpu2_port": 5002}), \
+                patch.object(ram, "DSSClient", side_effect=[DisconnectedClient(), DisconnectedClient()]):
+            with self.assertRaisesRegex(RuntimeError, "--stop-server"):
+                with ram.open_or_boot_ram_motor(port=4444):
+                    pass
+
+    def test_broker_clears_connected_cache_on_0x200000_and_forwards_force_connect(self):
+        upstream = Mock()
+        upstream.execute.side_effect = [
+            {"status": "OK"},
+            {"status": "FAIL", "message": "Error: 0x200000"},
+            {"status": "FAIL", "message": "Error -1044"},
+        ]
+        with patch.object(_broker, "DSSClient", return_value=upstream):
+            bridge = _broker._CoreBridge(4444)
+        self.assertEqual(bridge.execute({"name": "connect"}), {"status": "OK"})
+        self.assertTrue(bridge.connected)
+        self.assertEqual(bridge.execute({"name": "readData"})["status"], "FAIL")
+        self.assertFalse(bridge.connected)
+        self.assertEqual(bridge.execute({"name": "connect", "force": True})["status"], "FAIL")
+        self.assertEqual(upstream.execute.call_args_list[-1].args[0], {"name": "connect"})
+
+    def test_open_or_boot_restages_when_server_alive_but_target_reset(self):
+        class FakeClient:
+            def open(self):
+                pass
+
+            def close(self):
+                pass
+
+            def execute(self, cmd):
+                if cmd["name"] == "connect":
+                    return {"status": "FAIL", "message": "Target is already connected"}
+                if cmd["name"] == "inspect":
+                    return {"status": "OK", "connected": True, "halted": False, "pc": 0x0}
+                if cmd["name"] == "verifyProgram":
+                    return {"status": "FAIL", "message": "program differs"}
+                return {"status": "OK"}
+
+        fake_ctrl = Mock()
+        fake_ctrl._session.return_value = contextlib.nullcontext(fake_ctrl)
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+                patch.object(ram, "check_pair", return_value={"cpu1": (Path("cpu1.out"), b""), "cpu2": (Path("cpu2.out"), b"")}), \
+                patch.object(ram, "persistent_runtime_directory", return_value=Path(tmpdir)), \
+                patch.object(ram, "read_broker_info", return_value=None), \
+                patch.object(ram, "DSSClient", side_effect=[FakeClient(), FakeClient()]), \
+                patch.object(ram, "stage") as stage_mock, \
+                patch.object(ram, "_initialize", side_effect=[RuntimeError("not staged"), fake_ctrl]) as init_mock, \
+                patch.object(ram.subprocess, "run") as run_mock:
+            ram._record_active_directory(tmpdir, Path(tmpdir) / "ram-dir")
+            with ram.open_or_boot_ram_motor(directory=Path(tmpdir) / "ram-dir", port=4444) as ctrl:
+                self.assertIs(ctrl, fake_ctrl)
+        stage_mock.assert_called_once()
+        self.assertEqual(init_mock.call_count, 2)
+        run_mock.assert_not_called()
+
+>>>>>>> Stashed changes
     def test_managed_dss_server_cleans_runtime_dir_on_success(self):
         with patch.object(ram.subprocess, "run", return_value=type("Completed", (), {"returncode": 0})()):
             with ram.managed_dss_server(prefix="orca-test-", ccs_root="C:/ti/ccs1281/ccs", port=4444) as runtime:

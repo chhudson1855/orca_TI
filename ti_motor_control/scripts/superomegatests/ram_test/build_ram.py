@@ -95,6 +95,7 @@ def compile_core(core, compiler_root, output):
 
 COMPILER = Path("C:/ti/ccs2101/ccs/tools/compiler/ti-cgt-c2000_25.11.1.LTS")
 MOVED_M2_OUTPUT = ROOT / "build/ti-ram-m2-moved"
+M1_SPEED_OUTPUT = ROOT / "build/ti-ram-m1-speed"
 
 
 def prepare_moved_m2(root):
@@ -117,6 +118,45 @@ def prepare_finger_jog(root):
                         "HAL_DRV_Handle DrvHandle;\n\n" + (HERE / "finger_jog.c").read_text())
     code = replace_once(code, "            runMotor1Control(motorHandle_M1);",
                         "            fingerTick();\n            runMotor1Control(motorHandle_M1);")
+    main.write_text(code)
+
+
+def prepare_m1_speed_control(root):
+    """Use encoder-count speed feedback in the CPU1 M1 ISR only."""
+    drive = root / "src_control/motor1_drive.c"
+    code = drive.read_text()
+    isr_start = "__interrupt void motor1CtrlISR(void)"
+    first, m1 = code.split(isr_start, 1)
+    m1, second = m1.split("__interrupt void motor2CtrlISR(void)", 1)
+    m1 = replace_once(m1, """    obj->angleMT6826S_rad = MT6826S_getElecAngle(obj->MT6826S_M1_Handle);""", """
+    if (!updateM1SpeedFeedback(obj, objUser))
+    {
+        goto acknowledgeInterrupt;
+    }
+    obj->angleMT6826S_rad = MT6826S_getElecAngle(obj->MT6826S_M1_Handle);""")
+    m1 = replace_once(m1, "    obj->speed_Hz = obj->speedMT6826S_Hz;",
+                      "    obj->speed_Hz = m1SpeedFeedback.speedHz;")
+    (drive.parent / "m1_speed_feedback.h").write_text((HERE / "m1_speed_feedback.h").read_text())
+    control_start = "void runMotor1Control(MOTOR_Handle handle)"
+    first = replace_once(first, control_start,
+                         (HERE / "m1_speed_control.c").read_text() + "\n" + control_start)
+    first = replace_once(first, "    obj->faultMtrPrev.all |= obj->faultMtrNow.all;", """
+    if (handle == motorHandle_M1 && obj->flagEnableRunAndIdentify &&
+        !obj->flagRunIdentAndOnLine && !m1SpeedTargetValid(obj->speedRef_Hz))
+    {
+        m1SpeedTrip = M1_SPEED_BAD_TARGET;
+        obj->flagEnableRunAndIdentify = false;
+        obj->faultMtrNow.all |= M1_SPEED_BAD_TARGET_FAULT;
+    }
+    obj->faultMtrPrev.all |= obj->faultMtrNow.all;""")
+    drive.write_text(first + isr_start + m1 + "__interrupt void motor2CtrlISR(void)" + second)
+
+    main = root / "sys_main.c"
+    code = replace_once(main.read_text(), "motorVars_M1.speedRef_Hz = USER_MOTOR1_INITIAL_FREQ_Hz;",
+                        "motorVars_M1.speedRef_Hz = 1.0f;")
+    code = replace_once(code, "    initMotor1CtrlParameters(motorHandle_M1);",
+                        "    initMotor1CtrlParameters(motorHandle_M1);\n"
+                        "    motorVars_M1.faultMtrMask.all |= M_MOTOR_OVER_SPEED_BIT | M_RESERVE_13_BIT;")
     main.write_text(code)
 
 
@@ -145,16 +185,24 @@ def main():
                         help="Build the verified configuration for the original M1 assembly on M2")
     parser.add_argument("--finger-control", action="store_true",
                         help="Build the separate firmware for bounded finger jogs")
+    parser.add_argument("--m1-speed-control", action="store_true",
+                        help="Build the M1 count-based speed feedback bench profile")
     args = parser.parse_args()
+    if args.m1_speed_control and (args.m2_moved_from_m1 or args.finger_control):
+        parser.error("--m1-speed-control uses the standard M1 assembly and its own RAM profile")
     output = MOVED_M2_OUTPUT if args.m2_moved_from_m1 else OUTPUT
     if args.finger_control:
         output = ROOT / "build" / ("ti-fingers-m2-moved" if args.m2_moved_from_m1 else "ti-fingers")
+    if args.m1_speed_control:
+        output = M1_SPEED_OUTPUT
 
     def patch_cpu1(root):
         if args.m2_moved_from_m1:
             prepare_moved_m2(root)
         if args.finger_control:
             prepare_finger_jog(root)
+        if args.m1_speed_control:
+            prepare_m1_speed_control(root)
 
     images = build(args.output or output, args.compiler, cpu1_patch=patch_cpu1)
     print(json.dumps(images, indent=2))

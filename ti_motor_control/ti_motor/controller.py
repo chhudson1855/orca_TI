@@ -342,6 +342,10 @@ class MotorController:
 
     def start(self):
         """Request motion using the current velocity reference."""
+        self._check_start_ready()
+        self._request_run(True)
+
+    def _check_start_ready(self):
         if self.get("flagInitializeDone") != 1:
             raise RuntimeError("Motor controller is not initialized")
         faults = (self.get("faultMtrNow"), self.get("faultMtrUse"))
@@ -353,12 +357,19 @@ class MotorController:
         if wait_ticks:
             raise ValueError(f"Restart delay has about {wait_ticks * MONITOR_TICK_SECONDS:.1f} s left. "
                              "Try Start again after the delay.")
-        self._run_requested = True
-        self._write_bytes(RUN_REQUEST, b"\x01\x00")
+
+    def _request_run(self, enabled):
+        if enabled:
+            # A failed write can still have reached the target.
+            self._run_requested = True
+        self._write_bytes(RUN_REQUEST, _encode(int(enabled), "Uint16"))
 
     def stop(self):
         """Clear the run request and wait briefly for the controller to go inactive."""
-        self._write_bytes(RUN_REQUEST, b"\x00\x00")
+        self._request_run(False)
+        self._wait_stopped()
+
+    def _wait_stopped(self):
         deadline = time.monotonic() + 1.0
         while self.get("flagRunIdentAndOnLine"):
             if time.monotonic() >= deadline:
