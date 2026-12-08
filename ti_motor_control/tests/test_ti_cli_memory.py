@@ -207,6 +207,22 @@ class TiMotorTests(unittest.TestCase):
                 self.motor.stop()
         self.assertEqual(self.target.writes[-1]["value"], 0)
 
+    def test_stop_reconnects_and_retries_once_on_transient_jtag_error(self):
+        attempts = [0]
+        orig_execute = self.target.execute
+
+        def flaky_execute(command):
+            if command["name"] == "writeData":
+                attempts[0] += 1
+                if attempts[0] == 1:
+                    return {"status": "FAIL", "message": "Error: 0x200000"}
+            return orig_execute(command)
+
+        with patch.object(self.target, "execute", side_effect=flaky_execute):
+            self.motor.stop()
+        self.assertEqual(attempts[0], 2)
+        self.assertIn({"name": "connect", "force": True}, self.target.requests)
+
     def test_cli_dispatches_oscillate_command(self):
         self.target.seed("stopWaitTimeCnt", 10)
         calls = {"wait": 0, "enc": 0}

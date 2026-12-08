@@ -22,6 +22,7 @@ from .ram import (
 
 COUNTS_PER_TURN = 32768
 HALF_TURN_COUNTS = COUNTS_PER_TURN // 2
+MJ_GEAR_RATIOS = {"M1": 30.0, "M2": 15.0}
 
 
 def parse_motors(value):
@@ -40,12 +41,35 @@ def unwrap_encoder_delta(now, prev):
     return (int(now) - int(prev) + HALF_TURN_COUNTS) % COUNTS_PER_TURN - HALF_TURN_COUNTS
 
 
-def resolve_ram_directory(directory=None, *, moved_m2=False):
+def resolve_ram_directory(directory=None, *, moved_m2=False, mj=False):
     """Select the requested RAM build directory."""
+    if moved_m2 and mj:
+        raise ValueError("Cannot combine moved_m2 and mj profiles")
     if directory is not None:
         return Path(directory).resolve()
-    profile = "ti-ram-m2-moved" if moved_m2 else "ti-ram"
+    if moved_m2:
+        profile = "ti-ram-m2-moved"
+    elif mj:
+        profile = "ti-ram-mj"
+    else:
+        profile = "ti-ram"
     return (ROOT / "build" / profile).resolve()
+
+
+def resolve_motor_speeds(motors, base_speed_hz, *, m1_speed=None, m2_speed=None, gear_ratios=None):
+    """Resolve per-motor electrical Hz, scaling higher-ratio axes up so output motion matches."""
+    overrides = {"M1": m1_speed, "M2": m2_speed}
+    ratios = gear_ratios or {}
+    base_ratio = min(ratios.values()) if len(ratios) == len(SUPPORTED_MOTORS) else None
+    resolved = {}
+    for name in motors:
+        if overrides.get(name) is not None:
+            resolved[name] = float(overrides[name])
+        elif base_ratio is not None and name in ratios:
+            resolved[name] = float(base_speed_hz) * (ratios[name] / base_ratio)
+        else:
+            resolved[name] = float(base_speed_hz)
+    return resolved
 
 
 @contextmanager
@@ -103,11 +127,13 @@ def managed_ram_motors(*, directory, port, ccs_root, motors, staged=False, keep_
         yield ctrls
 
 
-def _check_fault(motor):
+def _check_fault(motor, *, midstroke=False):
     fault_now = motor.get("faultMtrNow")
     if fault_now:
         detail = format_encoder_fault(motor) if (fault_now & ENCODER_FEEDBACK_FAULT) else ""
         raise RuntimeError(f"{motor.motor} fault during motion: 0x{fault_now:04X}{detail}")
+    if midstroke:
+        return
     fault_use = motor.get("faultMtrUse")
     if fault_use:
         detail = format_encoder_fault(motor) if (fault_use & ENCODER_FEEDBACK_FAULT) else ""
@@ -271,6 +297,7 @@ def oscillate_timed(
     cycle_delay_s=None,
     fault_poll_s=0.05,
     direction_signs=None,
+    speed_hz_by_motor=None,
     on_event=None,
 ):
     """Move one or more motors back and forth using timed strokes instead of JTAG encoder unwrapping.
@@ -288,16 +315,24 @@ def oscillate_timed(
     motors = list(motor) if isinstance(motor, (list, tuple)) else [motor]
     if not motors:
         raise ValueError("At least one motor is required")
+    speeds = {}
     signs = {}
     for item in motors:
+        item_speed = float(speed_hz if speed_hz_by_motor is None else speed_hz_by_motor.get(item.motor, speed_hz))
+        if not math.isfinite(item_speed) or item_speed <= 0:
+            raise ValueError(f"speed_hz for {item.motor} must be positive")
+        speeds[item.motor] = item_speed
         sign = float((direction_signs or {}).get(item.motor, 1.0))
         if sign not in (-1.0, 1.0):
             raise ValueError(f"Direction sign for {item.motor} must be 1 or -1")
         signs[item.motor] = sign
+    per_motor_speeds = {item.motor: speeds[item.motor] for item in motors}
+    show_speed_map = speed_hz_by_motor is not None or len(set(per_motor_speeds.values())) > 1
 
-    def set_all(signed_hz):
+    def set_all(direction_scale):
         for item in motors:
-            item.set_velocity(signed_hz * signs[item.motor])
+            velocity = 0.0 if direction_scale == 0.0 else direction_scale * speeds[item.motor] * signs[item.motor]
+            item.set_velocity(velocity)
 
     def stop_all(targets, *, suppress_errors=False):
         first_error = None
@@ -323,19 +358,22 @@ def oscillate_timed(
             step = remaining if fault_poll_s <= 0 else min(fault_poll_s, remaining)
             time.sleep(step)
             for item in motors:
-                _check_fault(item)
+                _check_fault(item, midstroke=True)
 
     started = []
     completed_cycles = 0
     try:
-        set_all(speed_hz)
+        set_all(1.0)
         for item in motors:
             item.start()
             started.append(item)
         if on_event:
-            start_info = {"cycle": 1, "direction": 1.0, "speed_hz": speed_hz, "stroke_s": stroke_s}
+            start_speed = speeds[motors[0].motor] if len(motors) == 1 else speed_hz
+            start_info = {"cycle": 1, "direction": 1.0, "speed_hz": start_speed, "stroke_s": stroke_s}
             if len(motors) > 1:
                 start_info["motors"] = [item.motor for item in motors]
+            if show_speed_map:
+                start_info["speed_hz_by_motor"] = per_motor_speeds
             on_event("start", start_info)
         while True:
             wait_checking_faults(stroke_s)
@@ -344,7 +382,7 @@ def oscillate_timed(
             if dwell_s > 0:
                 set_all(0.0)
                 wait_checking_faults(dwell_s)
-            set_all(-speed_hz)
+            set_all(-1.0)
 
             wait_checking_faults(stroke_s)
             completed_cycles += 1
@@ -356,17 +394,19 @@ def oscillate_timed(
                     "mode": "timed",
                     "completed_cycles": completed_cycles,
                     "stroke_s": stroke_s,
-                    "speed_hz": speed_hz,
+                    "speed_hz": speeds[motors[0].motor] if len(motors) == 1 else speed_hz,
                 }
                 if len(motors) == 1:
                     summary["motor"] = motors[0].motor
                 else:
                     summary["motors"] = [item.motor for item in motors]
+                if show_speed_map:
+                    summary["speed_hz_by_motor"] = per_motor_speeds
                 return summary
             if between_delay_s > 0:
                 set_all(0.0)
                 wait_checking_faults(between_delay_s)
-            set_all(speed_hz)
+            set_all(1.0)
     except BaseException:
         if started:
             stop_all(started, suppress_errors=True)
@@ -391,6 +431,16 @@ def build_parser():
                         help="Run M2 with opposite velocity polarity to M1 (useful for mirrored motors)")
     parser.add_argument("--moved-m2", action="store_true",
                         help="Use build/ti-ram-m2-moved and target M2")
+    parser.add_argument("--mj", action="store_true",
+                        help="Use build/ti-ram-mj (M1=16, M2=62) and MJ gear ratios (M1=30:1, M2=15:1)")
+    parser.add_argument("--m1-speed", type=float,
+                        help="Override M1 speed magnitude in electrical Hz")
+    parser.add_argument("--m2-speed", type=float,
+                        help="Override M2 speed magnitude in electrical Hz")
+    parser.add_argument("--m1-gear-ratio", type=float,
+                        help="M1 gear reduction ratio (scales higher-ratio motor Hz up to match output travel)")
+    parser.add_argument("--m2-gear-ratio", type=float,
+                        help="M2 gear reduction ratio (scales higher-ratio motor Hz up to match output travel)")
     parser.add_argument("--directory", type=Path, help="Override RAM build directory")
     parser.add_argument("--staged", action="store_true",
                         help="Connect to an already-staged Boot RAM session instead of launching the server")
@@ -423,12 +473,18 @@ def main(argv=None):
             motors = parse_motors(args.motor)
         except ValueError as error:
             parser.error(str(error))
+    if args.mj and args.moved_m2:
+        parser.error("--mj and --moved-m2 cannot be used together")
     if args.moved_m2 and args.motor is not None and motors != ("M2",) and args.directory is None:
         parser.error("--moved-m2 targets M2 only; pass --directory to override")
     if args.m2_invert and "M2" not in motors:
         parser.error("--m2-invert requires M2 to be selected (use --motor both or --motor M2)")
+    if args.m1_speed is not None and "M1" not in motors:
+        parser.error("--m1-speed requires M1 to be selected")
+    if args.m2_speed is not None and "M2" not in motors:
+        parser.error("--m2-speed requires M2 to be selected")
 
-    directory = resolve_ram_directory(args.directory, moved_m2=args.moved_m2)
+    directory = resolve_ram_directory(args.directory, moved_m2=args.moved_m2, mj=args.mj)
     timed_mode = args.timed or args.stroke_s is not None
     if len(motors) > 1 and not timed_mode and not args.stop_server:
         parser.error("--motor both requires --timed or --stroke-s")
@@ -439,14 +495,40 @@ def main(argv=None):
         parser.error("--cycles must be >= 0")
     if not math.isfinite(args.speed) or args.speed <= 0:
         parser.error("--speed must be positive")
+    for flag_name, flag_val in (
+        ("--m1-speed", args.m1_speed),
+        ("--m2-speed", args.m2_speed),
+        ("--m1-gear-ratio", args.m1_gear_ratio),
+        ("--m2-gear-ratio", args.m2_gear_ratio),
+    ):
+        if flag_val is not None and (not math.isfinite(flag_val) or flag_val <= 0):
+            parser.error(f"{flag_name} must be positive")
+    gear_ratios = dict(MJ_GEAR_RATIOS) if args.mj else {}
+    if args.m1_gear_ratio is not None:
+        gear_ratios["M1"] = args.m1_gear_ratio
+    if args.m2_gear_ratio is not None:
+        gear_ratios["M2"] = args.m2_gear_ratio
+    if len(gear_ratios) == 1:
+        only_motor = next(iter(gear_ratios))
+        other_motor = "M2" if only_motor == "M1" else "M1"
+        other_override = args.m2_speed if other_motor == "M2" else args.m1_speed
+        if other_motor in motors and other_override is None:
+            parser.error("Specify both --m1-gear-ratio and --m2-gear-ratio to scale speeds across motors")
+    motor_speeds = resolve_motor_speeds(
+        motors,
+        args.speed,
+        m1_speed=args.m1_speed,
+        m2_speed=args.m2_speed,
+        gear_ratios=gear_ratios,
+    )
     if args.stroke_s is not None and (not math.isfinite(args.stroke_s) or args.stroke_s <= 0):
         parser.error("--stroke-s must be positive")
     if not math.isfinite(args.poll_ms) or args.poll_ms < 0:
         parser.error("--poll-ms must be >= 0")
-    if not math.isfinite(args.dwell_ms) or args.dwell_ms < 0:
-        parser.error("--dwell-ms must be >= 0")
     if args.cycle_delay_ms is not None and (not math.isfinite(args.cycle_delay_ms) or args.cycle_delay_ms < 0):
         parser.error("--cycle-delay-ms must be >= 0")
+    if not math.isfinite(args.dwell_ms) or args.dwell_ms < 0:
+        parser.error("--dwell-ms must be >= 0")
     if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout must be positive")
     if not 1024 <= args.port <= 65534:
@@ -455,12 +537,14 @@ def main(argv=None):
         parser.error("--stop-server cannot be combined with --staged or --keep-server")
     if args.keep_server and args.staged:
         parser.error("--keep-server cannot be combined with --staged")
-    if not timed_mode and args.speed * (args.poll_ms / 1000.0) > 0.25:
+    if not timed_mode and max(motor_speeds.values()) * (args.poll_ms / 1000.0) > 0.25:
         parser.error("--speed * (--poll-ms / 1000) must be <= 0.25 rev/poll to avoid encoder wrap aliasing")
 
     stroke_s = args.stroke_s if args.stroke_s is not None else args.rotations / args.speed
     cycle_delay_ms = args.dwell_ms if args.cycle_delay_ms is None else args.cycle_delay_ms
     direction_signs = {"M2": -1.0} if args.m2_invert else None
+    has_speed_map = bool(args.mj or gear_ratios or args.m1_speed is not None or args.m2_speed is not None)
+    selected_ratios = {name: gear_ratios[name] for name in motors if name in gear_ratios}
 
     try:
         if args.stop_server:
@@ -475,7 +559,7 @@ def main(argv=None):
                 "rotations": args.rotations,
                 "target_counts": round(args.rotations * COUNTS_PER_TURN),
                 "cycles": args.cycles,
-                "speed_hz": args.speed,
+                "speed_hz": motor_speeds[motors[0]] if len(motors) == 1 else args.speed,
                 "poll_ms": args.poll_ms,
                 "dwell_ms": args.dwell_ms,
                 "cycle_delay_ms": cycle_delay_ms,
@@ -487,6 +571,12 @@ def main(argv=None):
                 plan["motor"] = motors[0]
             else:
                 plan["motors"] = list(motors)
+            if has_speed_map:
+                plan["speed_hz_by_motor"] = motor_speeds
+            if selected_ratios:
+                plan["gear_ratios"] = selected_ratios
+            if args.mj:
+                plan["mj"] = True
             if args.m2_invert:
                 plan["m2_invert"] = True
             if timed_mode:
@@ -494,8 +584,10 @@ def main(argv=None):
             print(json.dumps(plan, indent=2))
             return 0
 
-        if args.speed < 5.0:
-            print(f"Warning: {args.speed:g} Hz is below the 5.0 Hz Leadshine nominal minimum.", flush=True)
+        slow_motors = [(name, spd) for name, spd in motor_speeds.items() if spd < 5.0]
+        if slow_motors:
+            details = ", ".join(f"{name}={spd:g} Hz" for name, spd in slow_motors)
+            print(f"Warning: {details} is below the 5.0 Hz Leadshine nominal minimum.", flush=True)
         print("Initialization briefly enables PWM on all six channels. Keep mechanisms clear.", flush=True)
 
         def log_event(name, info):
@@ -534,8 +626,9 @@ def main(argv=None):
                     speed_hz=args.speed,
                     dwell_s=args.dwell_ms / 1000.0,
                     cycle_delay_s=cycle_delay_ms / 1000.0,
-                    fault_poll_s=(args.poll_ms / 1000.0) if args.poll_ms > 0 else 0.05,
+                    fault_poll_s=(args.poll_ms / 1000.0) if args.poll_ms > 0 else 0.25,
                     direction_signs=direction_signs,
+                    speed_hz_by_motor=motor_speeds if has_speed_map else None,
                     on_event=log_event,
                 )
             else:
@@ -543,7 +636,7 @@ def main(argv=None):
                     active_motors[0],
                     rotations=args.rotations,
                     cycles=args.cycles,
-                    speed_hz=args.speed,
+                    speed_hz=motor_speeds[motors[0]],
                     poll_s=args.poll_ms / 1000.0,
                     dwell_s=args.dwell_ms / 1000.0,
                     cycle_delay_s=cycle_delay_ms / 1000.0,
@@ -556,6 +649,8 @@ def main(argv=None):
                 for name in crc_before
                 if crc_before[name] is not None and crc_after[name] is not None
             }
+            if summary is not None and selected_ratios:
+                summary["gear_ratios"] = selected_ratios
             if summary is not None and deltas:
                 if len(active_motors) == 1:
                     summary["crc_errors_delta"] = next(iter(deltas.values()))

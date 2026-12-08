@@ -3,8 +3,12 @@
 import argparse
 import hashlib
 import json
+import math
+import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
 import zipfile
 
@@ -95,6 +99,46 @@ def compile_core(core, compiler_root, output):
 
 COMPILER = Path("C:/ti/ccs2101/ccs/tools/compiler/ti-cgt-c2000_25.11.1.LTS")
 MOVED_M2_OUTPUT = ROOT / "build/ti-ram-m2-moved"
+MJ_OUTPUT = ROOT / "build/ti-ram-mj"
+MJ_M1_ENC_INIT = 16.0
+MJ_M2_ENC_INIT = 62.0
+
+
+def _format_enc_literal(value):
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric < 0.0 or numeric >= 32768.0:
+        raise ValueError(f"Encoder init offset must be in [0, 32768), got {value!r}")
+    text = f"{numeric:g}"
+    if "." not in text and "e" not in text.lower():
+        text = f"{text}.0"
+    return f"({text}f)"
+
+
+def _replace_cal_define(section, macro, literal):
+    pattern = rf"(#define\s+{macro}\s+)\([^)]+\)"
+    updated, count = re.subn(pattern, rf"\g<1>{literal}", section)
+    if count != 1:
+        raise ValueError(f"Expected one {macro} definition in HAND_ID == 4 block, found {count}")
+    return updated
+
+
+def prepare_encoder_inits(root, *, m1_enc_init=None, m2_enc_init=None):
+    """Patch HAND_M1_ENC_INIT / HAND_M2_ENC_INIT under HAND_ID == 4 in hand_motor_cal.h."""
+    if m1_enc_init is None and m2_enc_init is None:
+        return
+    header = root / "src_motor/hand_motor_cal.h"
+    code = header.read_text()
+    if "#define HAND_ID     4" not in code:
+        raise ValueError("Expected HAND_ID == 4 to be active in hand_motor_cal.h")
+    marker = "#elif (HAND_ID == 4)"
+    start = code.index(marker)
+    end = code.index("#endif", start)
+    section = code[start:end]
+    if m1_enc_init is not None:
+        section = _replace_cal_define(section, "HAND_M1_ENC_INIT", _format_enc_literal(m1_enc_init))
+    if m2_enc_init is not None:
+        section = _replace_cal_define(section, "HAND_M2_ENC_INIT", _format_enc_literal(m2_enc_init))
+    header.write_text(code[:start] + section + code[end:])
 
 
 def prepare_moved_m2(root):
@@ -120,7 +164,38 @@ def prepare_finger_jog(root):
     main.write_text(code)
 
 
-def build(output, compiler, *, cpu1_patch=None):
+def prepare_spi_margin(root):
+    """Slow shared MT6826S SPI to 5 MHz and tolerate 3 ms (48-frame) CRC bursts."""
+    board_h = root / "tida-010992_E1/syscfg/board.h"
+    board_h.write_text(replace_once(
+        board_h.read_text(),
+        "#define MT6826S_M1_SPI_BITRATE 12500000",
+        "#define MT6826S_M1_SPI_BITRATE 5000000",
+    ))
+    mt_c = root / "libraries/observers/MT6826S_pos_sensor/MT6826S.c"
+    mt_c.write_text(replace_once(
+        mt_c.read_text(),
+        "const uint32_t timeoutTicks = DEVICE_SYSCLK_FREQ / 125000UL; // 8 us",
+        "const uint32_t timeoutTicks = DEVICE_SYSCLK_FREQ / 55000UL; // ~18 us at 5 MHz",
+    ))
+    drive = root / "src_control/motor1_drive.c"
+    drive.write_text(replace_once(
+        drive.read_text(),
+        "#define MT6826S_MAX_INVALID_FRAMES 16U // 1 ms at the configured 16 kHz ISR rate",
+        "#define MT6826S_MAX_INVALID_FRAMES 48U // 3 ms at the configured 16 kHz ISR rate",
+    ))
+
+
+def _rmtree_writable(path):
+    def on_err(func, target, _exc):
+        os.chmod(target, stat.S_IWRITE)
+        func(target)
+
+    if path.exists():
+        shutil.rmtree(path, onerror=on_err)
+
+
+def build(output, compiler, *, cpu1_patch=None, clean=False):
     output = output.resolve()
     if hashlib.sha256(SOURCE.read_bytes()).hexdigest() != SOURCE_HASH:
         raise ValueError("The motor source archive differs from the reviewed version")
@@ -134,6 +209,10 @@ def build(output, compiler, *, cpu1_patch=None):
     images = {core: compile_core(core, compiler.resolve(), output) for core in ("cpu1", "cpu2")}
     manifest = {"source_sha256": SOURCE_HASH, "images": images}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if clean:
+        _rmtree_writable(output / "work")
+        for core in ("cpu1", "cpu2"):
+            _rmtree_writable(output / core / "obj")
     return images
 
 
@@ -143,20 +222,48 @@ def main():
     parser.add_argument("--output", type=Path, help="RAM build directory")
     parser.add_argument("--m2-moved-from-m1", action="store_true",
                         help="Build the verified configuration for the original M1 assembly on M2")
+    parser.add_argument("--mj", action="store_true",
+                        help="Build the MJ bench profile (M1=16.0, M2=62.0) into build/ti-ram-mj")
+    parser.add_argument("--m1-enc-init", type=float,
+                        help="Override HAND_M1_ENC_INIT encoder alignment count (0..32767.x)")
+    parser.add_argument("--m2-enc-init", type=float,
+                        help="Override HAND_M2_ENC_INIT encoder alignment count (0..32767.x)")
     parser.add_argument("--finger-control", action="store_true",
                         help="Build the separate firmware for bounded finger jogs")
+    parser.add_argument("--clean", action="store_true",
+                        help="Remove temporary extracted work/ and obj/ directories after compiling")
     args = parser.parse_args()
-    output = MOVED_M2_OUTPUT if args.m2_moved_from_m1 else OUTPUT
+    if args.mj and args.m2_moved_from_m1:
+        parser.error("--mj and --m2-moved-from-m1 cannot be used together")
+    m1_enc_init = MJ_M1_ENC_INIT if args.mj and args.m1_enc_init is None else args.m1_enc_init
+    m2_enc_init = MJ_M2_ENC_INIT if args.mj and args.m2_enc_init is None else args.m2_enc_init
+
     if args.finger_control:
-        output = ROOT / "build" / ("ti-fingers-m2-moved" if args.m2_moved_from_m1 else "ti-fingers")
+        if args.m2_moved_from_m1:
+            suffix = "ti-fingers-m2-moved"
+        elif args.mj:
+            suffix = "ti-fingers-mj"
+        else:
+            suffix = "ti-fingers"
+        output = ROOT / "build" / suffix
+    elif args.m2_moved_from_m1:
+        output = MOVED_M2_OUTPUT
+    elif args.mj:
+        output = MJ_OUTPUT
+    else:
+        output = OUTPUT
 
     def patch_cpu1(root):
+        if m1_enc_init is not None or m2_enc_init is not None:
+            prepare_encoder_inits(root, m1_enc_init=m1_enc_init, m2_enc_init=m2_enc_init)
+        if args.mj:
+            prepare_spi_margin(root)
         if args.m2_moved_from_m1:
             prepare_moved_m2(root)
         if args.finger_control:
             prepare_finger_jog(root)
 
-    images = build(args.output or output, args.compiler, cpu1_patch=patch_cpu1)
+    images = build(args.output or output, args.compiler, cpu1_patch=patch_cpu1, clean=args.clean)
     print(json.dumps(images, indent=2))
 
 

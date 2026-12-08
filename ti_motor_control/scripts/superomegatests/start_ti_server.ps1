@@ -64,6 +64,23 @@ $scan.SetAttribute('id', 'Target Scan Format')
 [void]$choice.AppendChild($scan)
 [void]$mode.AppendChild($choice)
 [void]$connection.InsertBefore($mode, $connection.SelectSingleNode('platform'))
+foreach ($existing in @($connection.SelectNodes("property[@id='The JTAG TCLK Frequency (MHz)']"))) {
+    [void]$connection.RemoveChild($existing)
+}
+$tclk = $configuration.CreateElement('property')
+$tclk.SetAttribute('Type', 'choicelist')
+$tclk.SetAttribute('Value', '1')
+$tclk.SetAttribute('id', 'The JTAG TCLK Frequency (MHz)')
+$tclkChoice = $configuration.CreateElement('choice')
+$tclkChoice.SetAttribute('Name', 'Fixed with user specified value')
+$tclkChoice.SetAttribute('value', 'SPECIFIC')
+$tclkFreq = $configuration.CreateElement('property')
+$tclkFreq.SetAttribute('Type', 'stringfield')
+$tclkFreq.SetAttribute('Value', '1.0MHz')
+$tclkFreq.SetAttribute('id', '-- Enter a value from 100.0kHz to 2.5MHz')
+[void]$tclkChoice.AppendChild($tclkFreq)
+[void]$tclk.AppendChild($tclkChoice)
+[void]$connection.InsertBefore($tclk, $connection.SelectSingleNode('platform'))
 $runtimeConfig = Join-Path $RuntimeDirectory 'target-cjtag.ccxml'
 $configuration.Save($runtimeConfig)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ti_server.js') -Destination $RuntimeDirectory -Force

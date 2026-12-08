@@ -346,12 +346,28 @@ class MotorController:
 
     def stop(self):
         """Clear the run request and wait briefly for the controller to go inactive."""
-        self._write_bytes(RUN_REQUEST, b"\x00\x00")
-        deadline = time.monotonic() + 1.0
-        while self.get("flagRunIdentAndOnLine"):
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f"{self.motor} still reports active after the stop request. Switch off motor supply power.")
-            time.sleep(0.02)
+        jtag_errors = ("0x200000", "-1044", "-1135", "-261", "not connected")
+
+        def attempt_stop():
+            self._write_bytes(RUN_REQUEST, b"\x00\x00")
+            deadline = time.monotonic() + 1.0
+            while self.get("flagRunIdentAndOnLine"):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"{self.motor} still reports active after the stop request. Switch off motor supply power.")
+                time.sleep(0.02)
+
+        try:
+            attempt_stop()
+        except (OSError, RuntimeError) as error:
+            if not any(token in str(error).lower() for token in jtag_errors):
+                raise
+            try:
+                reply = self._client.execute({"name": "connect", "force": True})
+            except (OSError, RuntimeError):
+                raise error from None
+            if reply.get("status") != "OK" and "already connected" not in str(reply.get("message", "")).lower():
+                raise error from None
+            attempt_stop()
         self._run_requested = False
 
     def oscillate(self, rotations=3.0, cycles=1, speed_hz=5.0, cycle_delay_ms=0.0, stroke_s=None):

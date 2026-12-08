@@ -1,10 +1,12 @@
 """Test the host-side back-and-forth rotation controller offline."""
 
 import contextlib
+import importlib
 import io
 import itertools
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -517,6 +519,24 @@ class OscillateTests(unittest.TestCase):
         self.assertEqual(m1.stopped, 1)
         self.assertEqual(m2.stopped, 1)
 
+    def test_timed_midstroke_poll_reads_only_faultMtrNow(self):
+        motor = FakeMotor()
+        reads = []
+        orig_get = motor.get
+
+        def tracking_get(field):
+            reads.append(field)
+            return orig_get(field)
+
+        motor.get = tracking_get
+        clock = itertools.count(0.0, 0.25)
+        with patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)):
+            oscillate.oscillate_timed(motor, stroke_s=0.5, cycles=1, speed_hz=5.0, fault_poll_s=0.25)
+        # 2 full checks at start/turnaround (Now+Use) + 2 midstroke checks (Now only) = 4 Now, 2 Use
+        self.assertEqual(reads.count("faultMtrNow"), 4)
+        self.assertEqual(reads.count("faultMtrUse"), 2)
+
     def test_dual_motor_cli_validation_and_dry_run(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             oscillate.main(["--motor", "both"])
@@ -786,6 +806,106 @@ class OscillateTests(unittest.TestCase):
         self.assertIn('"mode": "timed"', output.getvalue())
         self.assertIn('"completed_cycles": 2', output.getvalue())
         self.assertEqual(motor.velocity_history, [5.0, -5.0, 0.0, 5.0, -5.0])
+
+    def test_dual_motor_timed_oscillation_with_per_motor_speeds(self):
+        m1 = FakeMotor()
+        m2 = FakeMotor()
+        m2.motor = "M2"
+        clock = itertools.count(0.0, 0.25)
+        with patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)):
+            result = oscillate.oscillate_timed(
+                [m1, m2],
+                stroke_s=0.5,
+                cycles=2,
+                speed_hz=5.0,
+                dwell_s=0.0,
+                cycle_delay_s=0.5,
+                direction_signs={"M2": -1.0},
+                speed_hz_by_motor={"M1": 10.0, "M2": 5.0},
+            )
+        self.assertEqual(result["motors"], ["M1", "M2"])
+        self.assertEqual(result["speed_hz_by_motor"], {"M1": 10.0, "M2": 5.0})
+        self.assertEqual(m1.velocity_history, [10.0, -10.0, 0.0, 10.0, -10.0])
+        self.assertEqual(m2.velocity_history, [-5.0, 5.0, 0.0, -5.0, 5.0])
+
+    def test_mj_profile_and_gear_ratio_cli_and_staged_execution(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            oscillate.main(["--mj", "--moved-m2", "--stroke-s", "0.5"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            oscillate.main(["--motor", "M1", "--m2-speed", "5.0"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            oscillate.main(["--motor", "both", "--m1-gear-ratio", "30", "--stroke-s", "0.5"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            oscillate.main(["--m1-gear-ratio", "0"])
+
+        self.assertEqual(
+            oscillate.resolve_motor_speeds(("M1", "M2"), 5.0, gear_ratios={"M1": 30.0, "M2": 15.0}),
+            {"M1": 10.0, "M2": 5.0},
+        )
+        self.assertEqual(
+            oscillate.resolve_motor_speeds(("M1", "M2"), 5.0, m1_speed=7.5, gear_ratios={"M1": 30.0, "M2": 15.0}),
+            {"M1": 7.5, "M2": 5.0},
+        )
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            exit_code = oscillate.main([
+                "--dry-run", "--mj", "--motor", "both", "--m2-invert", "--stroke-s", "0.7", "--speed", "5.0"
+            ])
+        self.assertEqual(exit_code, 0)
+        text = output.getvalue()
+        payload = json.loads(text[text.index("{"):])
+        self.assertTrue(payload["directory"].endswith("ti-ram-mj"))
+        self.assertTrue(payload["mj"])
+        self.assertEqual(payload["speed_hz_by_motor"], {"M1": 10.0, "M2": 5.0})
+        self.assertEqual(payload["gear_ratios"], {"M1": 30.0, "M2": 15.0})
+
+        m1 = FakeMotor()
+        m2 = FakeMotor()
+        m2.motor = "M2"
+        session = Mock(return_value=contextlib.nullcontext([m1, m2]))
+        clock = itertools.count(0.0, 0.5)
+        with patch.object(oscillate, "open_ram_motors", session), \
+                patch.object(oscillate.time, "sleep"), \
+                patch.object(oscillate.time, "monotonic", side_effect=lambda: next(clock)), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            exit_code = oscillate.main([
+                "--staged", "--mj", "--motor", "both", "--m2-invert", "--stroke-s", "0.5", "--speed", "5.0", "--cycles", "1"
+            ])
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(m1.velocity_history, [10.0, -10.0])
+        self.assertEqual(m2.velocity_history, [-5.0, 5.0])
+        out = output.getvalue()
+        summary = json.loads(out[out.index("\n{\n") + 1:])
+        self.assertEqual(summary["speed_hz_by_motor"], {"M1": 10.0, "M2": 5.0})
+        self.assertEqual(summary["gear_ratios"], {"M1": 30.0, "M2": 15.0})
+
+    def test_build_ram_prepare_encoder_inits_patches_only_hand_id_4(self):
+        ram_test_dir = str((Path(__file__).resolve().parents[1] / "scripts/superomegatests/ram_test").resolve())
+        with patch.object(sys, "path", [ram_test_dir, *sys.path]):
+            build_ram = importlib.import_module("build_ram")
+        sample = """#define HAND_ID     4
+#if (HAND_ID == 1)
+#define HAND_M1_ENC_INIT        (6860.0f)
+#define HAND_M2_ENC_INIT        (19305.0f)
+#elif (HAND_ID == 4)
+#define HAND_M1_ENC_INIT        (71.0f)
+#define HAND_M2_ENC_INIT        (8060.0f)
+#define HAND_M3_ENC_INIT        (187.0f)
+#endif
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            header = root / "src_motor/hand_motor_cal.h"
+            header.parent.mkdir(parents=True)
+            header.write_text(sample)
+            build_ram.prepare_encoder_inits(root, m1_enc_init=16, m2_enc_init=62)
+            updated = header.read_text()
+        self.assertIn("#define HAND_M1_ENC_INIT        (6860.0f)", updated)
+        self.assertIn("#define HAND_M2_ENC_INIT        (19305.0f)", updated)
+        self.assertIn("#define HAND_M1_ENC_INIT        (16.0f)", updated)
+        self.assertIn("#define HAND_M2_ENC_INIT        (62.0f)", updated)
+        self.assertIn("#define HAND_M3_ENC_INIT        (187.0f)", updated)
 
 
 if __name__ == "__main__":

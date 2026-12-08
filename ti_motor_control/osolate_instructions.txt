@@ -42,16 +42,18 @@ Prerequisites & Safety
 Quick Start
 -----------
 Option 0 - 
+add --mj flag to whichever is mj motor
+
 boot persistant server
 py -3 oscillate_motor.py --keep-server --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
 m1
-py -3 oscillate_motor.py --keep-server --motor M1 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+py -3 oscillate_motor.py --clear-faults --keep-server --motor M1 --stroke-s 0.7 --speed 2.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 m2
-py -3 oscillate_motor.py --keep-server --motor M2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+py -3 oscillate_motor.py --clear-faults --keep-server --motor M2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
 run again
-py -3 oscillate_motor.py --clear-faults --motor M1 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+py -3 oscillate_motor.py --clear-faults --clear-faults --motor M1 --stroke-s 0.7 --speed 1.5 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 py -3 oscillate_motor.py --clear-faults --motor M2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
 stop server
@@ -62,6 +64,9 @@ py -3 oscillate_motor.py --clear-faults --motor both --stroke-s 0.7 --speed 5.0 
 
 double inverted persist
 py -3 oscillate_motor.py --keep-server --clear-faults --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+
+MJ bench setup (M1=mj 30:1 enc=16, M2=non-mj 15:1 enc=62; runs M1=10 Hz, M2=5 Hz)
+py -3 oscillate_motor.py --keep-server --clear-faults --mj --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
 Option 1 - From the existing terminal prompt (after pressing 3 in motor_control.bat):
   1. Run motor_control.bat (or motor_control_m2_moved.bat for M1 moved to M2).
@@ -109,6 +114,9 @@ Option 2 - Standalone Python script (one-shot or fast persistent mode):
      --m2-invert if M2 is mirrored opposite M1):
        py -3 oscillate_motor.py --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
+  8. MJ setup (build/ti-ram-mj with M1=16 / 30:1 and M2=62 / 15:1):
+       py -3 oscillate_motor.py --mj --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+
 
 Command-Line Options
 --------------------
@@ -127,6 +135,13 @@ Command-Line Options
   --m2-invert             Flip M2 velocity polarity opposite M1 (for mirrored
                           motors; requires M2 to be selected).
   --moved-m2              Use build/ti-ram-m2-moved and target M2.
+  --mj                    Use build/ti-ram-mj (M1=16, M2=62) and MJ gear ratios
+                          (M1=30:1, M2=15:1), scaling M1 to 2x --speed so output
+                          travel matches M2 without dropping M2 below 5.0 Hz.
+  --m1-speed FLOAT        Override M1 electrical Hz independently.
+  --m2-speed FLOAT        Override M2 electrical Hz independently.
+  --m1-gear-ratio FLOAT   M1 gear reduction ratio (pairs with --m2-gear-ratio).
+  --m2-gear-ratio FLOAT   M2 gear reduction ratio (pairs with --m1-gear-ratio).
   --directory PATH        Override the RAM build directory.
   --staged                Connect to an already-staged Boot RAM session instead
                           of starting/reusing the managed server.
