@@ -118,7 +118,7 @@ python finger_control.py --dry-run --m1-close-sign 1 --m2-close-sign -1 open bot
 ```
 
 The signs in that example are illustrative. For an offline rebuild of the
-finger images, use `build_ram.py --finger-control` and add
+finger images, use `firmware/build_ram.py --finger-control` and add
 `--m2-moved-from-m1` for the moved-assembly profile.
 
 ### Numbered menu
@@ -387,7 +387,7 @@ staged session.
 
 For standalone back-and-forth oscillation (default 3.0 turns out and back),
 run `python oscillate_motor.py` (or pass `--staged` after **Boot RAM**, or type
-`oscillate` inside the `ti-motor>` prompt). See `osolate_instructions.txt` for
+`oscillate` inside the `ti-motor>` prompt). See `oscillate_instructions.txt` for
 all options and safety notes.
 
 ## Import the Python library
@@ -429,24 +429,28 @@ installations and should update `settings.json` for that PC.
 
 | Location | Contents |
 | --- | --- |
-| `motor_control.bat` and `launch.ps1` | Windows entry point, menu and action handling. |
-| `oscillate_motor.py` and `osolate_instructions.txt` | Standalone back-and-forth rotation script and usage instructions. |
+| `motor_control.bat`, `motor_control_m2_moved.bat`, `launch.ps1` | Windows entry points, menu and action handling. |
+| `oscillate_motor.py` and `oscillate_instructions.txt` | Standalone back-and-forth rotation script and usage instructions. |
+| `finger_control.py` | Bounded two-finger open/close/jog CLI. |
 | `settings.json` | Local CCS path, optional Python executable and base port. |
-| `ti_motor` | Importable motor API, terminal entry point and RAM boot logic. |
-| `scripts/superomegatests` | The tested DSS client, server and motor CLI. |
-| `scripts/superomegatests/ram_test` | RAM uploader, validator, builder and linker layout. |
+| `ti_motor` | Importable motor API, CLI, DSS client/broker and RAM boot logic. |
+| `dss` | Standalone TI DSS TestServer launcher (`start_ti_server.ps1`, `ti_server.js`). |
+| `firmware` | RAM image validator, offline firmware builder, C patches and linker layout. |
+| `scripts` | Diagnostic inspection helper (`check_ti.py`). |
 | `build/ti-ram` | Exact RAM executables, symbols, maps, hashes and build logs. |
 | `build/ti-ram-m2-moved` | Verified RAM executables and hashes for the original M1 motor and encoder plugged into M2. |
+| `build/ti-ram-mj` | Verified RAM executables and hashes for the MJ bench profile (`M1=16`, `M2=62`). |
+| `build/ti-fingers`, `build/ti-fingers-m2-moved` | Verified RAM executables and hashes for bounded two-finger jogs. |
 | `build/ti-bringup/target-cjtag.ccxml` | F28P650DK9 XDS110 target configuration. |
 | `build/ti-bringup/firmware-sources.zip` | Prepared source projects and generated configuration for review or rebuild. |
-| `tests` | Offline tests for the motor API, CLI, DSS protocol and RAM staging. |
+| `tests` | Offline tests for the motor API, CLI, DSS protocol, fingers, oscillation and RAM staging. |
 
 The package retains the source's notices and the project `LICENSE`.
 Optional review commands, run from this folder, are:
 
 ```bat
 python -m unittest discover -s tests -p "test_ti_*.py"
-python scripts/superomegatests/ram_test/check_images.py
+python firmware/check_images.py
 ```
 
 An optional rebuild needs the TI C2000 25.11.1.LTS compiler. The builder accepts
@@ -456,13 +460,13 @@ folder by default. Pass `--output` with a separate directory to keep a build
 for comparison.
 
 ```bat
-python scripts/superomegatests/ram_test/build_ram.py --compiler "C:\ti\ccs2101\ccs\tools\compiler\ti-cgt-c2000_25.11.1.LTS"
+python firmware/build_ram.py --compiler "C:\ti\ccs2101\ccs\tools\compiler\ti-cgt-c2000_25.11.1.LTS"
 ```
 
 Rebuild the moved-assembly profile separately with:
 
 ```bat
-python scripts/superomegatests/ram_test/build_ram.py --m2-moved-from-m1
+python firmware/build_ram.py --m2-moved-from-m1
 ```
 
 ## Bench record

@@ -127,17 +127,21 @@ def managed_ram_motors(*, directory, port, ccs_root, motors, staged=False, keep_
         yield ctrls
 
 
+def _raise_fault(motor, fault_bits, *, latched=False):
+    detail = format_encoder_fault(motor) if (fault_bits & ENCODER_FEEDBACK_FAULT) else ""
+    kind = "latched fault" if latched else "fault"
+    raise RuntimeError(f"{motor.motor} {kind} during motion: 0x{fault_bits:04X}{detail}")
+
+
 def _check_fault(motor, *, midstroke=False):
     fault_now = motor.get("faultMtrNow")
     if fault_now:
-        detail = format_encoder_fault(motor) if (fault_now & ENCODER_FEEDBACK_FAULT) else ""
-        raise RuntimeError(f"{motor.motor} fault during motion: 0x{fault_now:04X}{detail}")
+        _raise_fault(motor, fault_now)
     if midstroke:
         return
     fault_use = motor.get("faultMtrUse")
     if fault_use:
-        detail = format_encoder_fault(motor) if (fault_use & ENCODER_FEEDBACK_FAULT) else ""
-        raise RuntimeError(f"{motor.motor} latched fault during motion: 0x{fault_use:04X}{detail}")
+        _raise_fault(motor, fault_use, latched=True)
 
 
 def _validate_cycle_args(cycles, speed_hz, dwell_s, cycle_delay_s):
@@ -463,9 +467,25 @@ def build_parser():
     return parser
 
 
-def main(argv=None):
-    parser = build_parser()
-    args = parser.parse_args(argv)
+def _read_crc_errors(ctrl):
+    getter = getattr(ctrl, "get_encoder_status", None)
+    if getter is None:
+        return None
+    try:
+        return getter().get("crc_errors")
+    except (OSError, RuntimeError, ValueError, KeyError):
+        return None
+
+
+def _compute_crc_deltas(crc_before, crc_after):
+    return {
+        name: (crc_after[name] - crc_before[name]) & 0xFFFF
+        for name in crc_before
+        if crc_before[name] is not None and crc_after[name] is not None
+    }
+
+
+def _validate_cli_args(parser, args):
     if args.motor is None:
         motors = ("M2",) if args.moved_m2 else ("M1",)
     else:
@@ -473,6 +493,7 @@ def main(argv=None):
             motors = parse_motors(args.motor)
         except ValueError as error:
             parser.error(str(error))
+
     if args.mj and args.moved_m2:
         parser.error("--mj and --moved-m2 cannot be used together")
     if args.moved_m2 and args.motor is not None and motors != ("M2",) and args.directory is None:
@@ -484,25 +505,39 @@ def main(argv=None):
     if args.m2_speed is not None and "M2" not in motors:
         parser.error("--m2-speed requires M2 to be selected")
 
-    directory = resolve_ram_directory(args.directory, moved_m2=args.moved_m2, mj=args.mj)
     timed_mode = args.timed or args.stroke_s is not None
     if len(motors) > 1 and not timed_mode and not args.stop_server:
         parser.error("--motor both requires --timed or --stroke-s")
 
-    if not math.isfinite(args.rotations) or args.rotations <= 0:
-        parser.error("--rotations must be positive")
-    if args.cycles < 0:
-        parser.error("--cycles must be >= 0")
-    if not math.isfinite(args.speed) or args.speed <= 0:
-        parser.error("--speed must be positive")
-    for flag_name, flag_val in (
+    positive_flags = (
+        ("--rotations", args.rotations),
+        ("--speed", args.speed),
         ("--m1-speed", args.m1_speed),
         ("--m2-speed", args.m2_speed),
         ("--m1-gear-ratio", args.m1_gear_ratio),
         ("--m2-gear-ratio", args.m2_gear_ratio),
-    ):
+        ("--stroke-s", args.stroke_s),
+        ("--timeout", args.timeout),
+    )
+    for flag_name, flag_val in positive_flags:
         if flag_val is not None and (not math.isfinite(flag_val) or flag_val <= 0):
             parser.error(f"{flag_name} must be positive")
+    if args.cycles < 0:
+        parser.error("--cycles must be >= 0")
+    for flag_name, flag_val in (
+        ("--poll-ms", args.poll_ms),
+        ("--dwell-ms", args.dwell_ms),
+        ("--cycle-delay-ms", args.cycle_delay_ms),
+    ):
+        if flag_val is not None and (not math.isfinite(flag_val) or flag_val < 0):
+            parser.error(f"{flag_name} must be >= 0")
+    if not 1024 <= args.port <= 65534:
+        parser.error("--port must be between 1024 and 65534")
+    if args.stop_server and (args.staged or args.keep_server):
+        parser.error("--stop-server cannot be combined with --staged or --keep-server")
+    if args.keep_server and args.staged:
+        parser.error("--keep-server cannot be combined with --staged")
+
     gear_ratios = dict(MJ_GEAR_RATIOS) if args.mj else {}
     if args.m1_gear_ratio is not None:
         gear_ratios["M1"] = args.m1_gear_ratio
@@ -514,6 +549,7 @@ def main(argv=None):
         other_override = args.m2_speed if other_motor == "M2" else args.m1_speed
         if other_motor in motors and other_override is None:
             parser.error("Specify both --m1-gear-ratio and --m2-gear-ratio to scale speeds across motors")
+
     motor_speeds = resolve_motor_speeds(
         motors,
         args.speed,
@@ -521,25 +557,49 @@ def main(argv=None):
         m2_speed=args.m2_speed,
         gear_ratios=gear_ratios,
     )
-    if args.stroke_s is not None and (not math.isfinite(args.stroke_s) or args.stroke_s <= 0):
-        parser.error("--stroke-s must be positive")
-    if not math.isfinite(args.poll_ms) or args.poll_ms < 0:
-        parser.error("--poll-ms must be >= 0")
-    if args.cycle_delay_ms is not None and (not math.isfinite(args.cycle_delay_ms) or args.cycle_delay_ms < 0):
-        parser.error("--cycle-delay-ms must be >= 0")
-    if not math.isfinite(args.dwell_ms) or args.dwell_ms < 0:
-        parser.error("--dwell-ms must be >= 0")
-    if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
-        parser.error("--timeout must be positive")
-    if not 1024 <= args.port <= 65534:
-        parser.error("--port must be between 1024 and 65534")
-    if args.stop_server and (args.staged or args.keep_server):
-        parser.error("--stop-server cannot be combined with --staged or --keep-server")
-    if args.keep_server and args.staged:
-        parser.error("--keep-server cannot be combined with --staged")
     if not timed_mode and max(motor_speeds.values()) * (args.poll_ms / 1000.0) > 0.25:
         parser.error("--speed * (--poll-ms / 1000) must be <= 0.25 rev/poll to avoid encoder wrap aliasing")
+    return motors, gear_ratios, motor_speeds, timed_mode
 
+
+def _build_dry_run_plan(args, directory, motors, timed_mode, motor_speeds, selected_ratios, has_speed_map, stroke_s, cycle_delay_ms):
+    plan = {
+        "directory": str(directory),
+        "mode": "timed" if timed_mode else "encoder",
+        "rotations": args.rotations,
+        "target_counts": round(args.rotations * COUNTS_PER_TURN),
+        "cycles": args.cycles,
+        "speed_hz": motor_speeds[motors[0]] if len(motors) == 1 else args.speed,
+        "poll_ms": args.poll_ms,
+        "dwell_ms": args.dwell_ms,
+        "cycle_delay_ms": cycle_delay_ms,
+        "staged": args.staged,
+        "keep_server": args.keep_server,
+        "port": args.port,
+    }
+    if len(motors) == 1:
+        plan["motor"] = motors[0]
+    else:
+        plan["motors"] = list(motors)
+    if has_speed_map:
+        plan["speed_hz_by_motor"] = motor_speeds
+    if selected_ratios:
+        plan["gear_ratios"] = selected_ratios
+    if args.mj:
+        plan["mj"] = True
+    if args.m2_invert:
+        plan["m2_invert"] = True
+    if timed_mode:
+        plan["stroke_s"] = stroke_s
+    return plan
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    motors, gear_ratios, motor_speeds, timed_mode = _validate_cli_args(parser, args)
+
+    directory = resolve_ram_directory(args.directory, moved_m2=args.moved_m2, mj=args.mj)
     stroke_s = args.stroke_s if args.stroke_s is not None else args.rotations / args.speed
     cycle_delay_ms = args.dwell_ms if args.cycle_delay_ms is None else args.cycle_delay_ms
     direction_signs = {"M2": -1.0} if args.m2_invert else None
@@ -553,34 +613,10 @@ def main(argv=None):
 
         if args.dry_run:
             check_pair(directory)
-            plan = {
-                "directory": str(directory),
-                "mode": "timed" if timed_mode else "encoder",
-                "rotations": args.rotations,
-                "target_counts": round(args.rotations * COUNTS_PER_TURN),
-                "cycles": args.cycles,
-                "speed_hz": motor_speeds[motors[0]] if len(motors) == 1 else args.speed,
-                "poll_ms": args.poll_ms,
-                "dwell_ms": args.dwell_ms,
-                "cycle_delay_ms": cycle_delay_ms,
-                "staged": args.staged,
-                "keep_server": args.keep_server,
-                "port": args.port,
-            }
-            if len(motors) == 1:
-                plan["motor"] = motors[0]
-            else:
-                plan["motors"] = list(motors)
-            if has_speed_map:
-                plan["speed_hz_by_motor"] = motor_speeds
-            if selected_ratios:
-                plan["gear_ratios"] = selected_ratios
-            if args.mj:
-                plan["mj"] = True
-            if args.m2_invert:
-                plan["m2_invert"] = True
-            if timed_mode:
-                plan["stroke_s"] = stroke_s
+            plan = _build_dry_run_plan(
+                args, directory, motors, timed_mode, motor_speeds,
+                selected_ratios, has_speed_map, stroke_s, cycle_delay_ms,
+            )
             print(json.dumps(plan, indent=2))
             return 0
 
@@ -592,15 +628,6 @@ def main(argv=None):
 
         def log_event(name, info):
             print(f"[{name}] {json.dumps(info)}", flush=True)
-
-        def _read_crc_errors(ctrl):
-            getter = getattr(ctrl, "get_encoder_status", None)
-            if getter is None:
-                return None
-            try:
-                return getter().get("crc_errors")
-            except (OSError, RuntimeError, ValueError, KeyError):
-                return None
 
         with managed_ram_motors(
             directory=directory,
@@ -644,18 +671,11 @@ def main(argv=None):
                     on_event=log_event,
                 )
             crc_after = {item.motor: _read_crc_errors(item) for item in active_motors}
-            deltas = {
-                name: (crc_after[name] - crc_before[name]) & 0xFFFF
-                for name in crc_before
-                if crc_before[name] is not None and crc_after[name] is not None
-            }
+            deltas = _compute_crc_deltas(crc_before, crc_after)
             if summary is not None and selected_ratios:
                 summary["gear_ratios"] = selected_ratios
             if summary is not None and deltas:
-                if len(active_motors) == 1:
-                    summary["crc_errors_delta"] = next(iter(deltas.values()))
-                else:
-                    summary["crc_errors_delta"] = deltas
+                summary["crc_errors_delta"] = next(iter(deltas.values())) if len(active_motors) == 1 else deltas
             print(json.dumps(summary, indent=2), flush=True)
             return 0
     except KeyboardInterrupt:

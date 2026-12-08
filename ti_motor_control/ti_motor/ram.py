@@ -57,7 +57,7 @@ def _server_command(runtime):
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        str(ROOT / "scripts/superomegatests/start_ti_server.ps1"),
+        str(ROOT / "dss/start_ti_server.ps1"),
         "-RuntimeDirectory",
         str(runtime),
     ]
@@ -380,15 +380,12 @@ def _resume_or_restage(cpu1, cpu2, images, *, motor="M1", motors=None, max_curre
     if not info2["halted"]:
         _command(cpu2, "halt")
     init_kwargs = {"motors": selected} if motors is not None else {"motor": motor}
-    if dir_matches:
-        try:
-            result = _initialize(cpu1, cpu2, images, max_current_limit=max_current_limit,
-                                 skip_verify=True, **init_kwargs)
-        except RuntimeError:
-            stage(cpu1, cpu2, images)
-            result = _initialize(cpu1, cpu2, images, max_current_limit=max_current_limit,
-                                 skip_verify=True, **init_kwargs)
-    else:
+    try:
+        if not dir_matches:
+            raise RuntimeError("RAM directory changed")
+        result = _initialize(cpu1, cpu2, images, max_current_limit=max_current_limit,
+                             skip_verify=True, **init_kwargs)
+    except RuntimeError:
         stage(cpu1, cpu2, images)
         result = _initialize(cpu1, cpu2, images, max_current_limit=max_current_limit,
                              skip_verify=True, **init_kwargs)
@@ -406,28 +403,122 @@ def _enter_sessions(controllers, *, restore_settings=False):
 
 
 @contextmanager
-def open_ram_motors(*, directory=OUT, port=4444, restore_settings=False, motors=("M1", "M2"), max_current_limit=0.30001):
-    """Initialize a staged session for one or more CPU1 motors and hold connections until exit."""
-    selected = _normalize_motors(motors=motors)
+def _open_staged_sessions(*, directory, port, restore_settings, motor="M1", motors=None, max_current_limit=0.30001):
+    init_kwargs = {"motors": _normalize_motors(motors=motors)} if motors is not None else {"motor": motor}
     images = check_pair(directory)
     with ExitStack() as stack:
         cpu1 = _connect_halted(stack, port)
         cpu2 = _connect_halted(stack, port + 1)
-        controllers = _initialize(cpu1, cpu2, images, motors=selected, max_current_limit=max_current_limit)
+        result = _initialize(cpu1, cpu2, images, max_current_limit=max_current_limit, **init_kwargs)
+        controllers = result if motors is not None else [result]
         with _enter_sessions(controllers, restore_settings=restore_settings):
-            yield controllers
+            yield result
+
+
+@contextmanager
+def open_ram_motors(*, directory=OUT, port=4444, restore_settings=False, motors=("M1", "M2"), max_current_limit=0.30001):
+    """Initialize a staged session for one or more CPU1 motors and hold connections until exit."""
+    with _open_staged_sessions(
+        directory=directory,
+        port=port,
+        restore_settings=restore_settings,
+        motors=motors,
+        max_current_limit=max_current_limit,
+    ) as controllers:
+        yield controllers
 
 
 @contextmanager
 def open_ram_motor(*, directory=OUT, port=4444, restore_settings=False, motor="M1", max_current_limit=0.30001):
     """Initialize a staged session and hold both core connections until exit."""
+    with _open_staged_sessions(
+        directory=directory,
+        port=port,
+        restore_settings=restore_settings,
+        motor=motor,
+        max_current_limit=max_current_limit,
+    ) as controller:
+        yield controller
+
+
+@contextmanager
+def _open_or_boot_sessions(
+    *,
+    directory,
+    port,
+    ccs_root,
+    restore_settings,
+    motor="M1",
+    motors=None,
+    max_current_limit=0.30001,
+    keep_server=False,
+    clear_faults=False,
+):
+    init_kwargs = {"motors": _normalize_motors(motors=motors)} if motors is not None else {"motor": motor}
     images = check_pair(directory)
+    runtime_dir = persistent_runtime_directory(port)
     with ExitStack() as stack:
-        cpu1 = _connect_halted(stack, port)
-        cpu2 = _connect_halted(stack, port + 1)
-        controller = _initialize(cpu1, cpu2, images, motor=motor, max_current_limit=max_current_limit)
-        with controller._session(restore_settings=restore_settings):
-            yield controller
+        broker = read_broker_info(runtime_dir)
+        if broker is not None:
+            cpu1 = _connect_existing(stack, int(broker["cpu1_port"]))
+            cpu2 = _connect_existing(stack, int(broker["cpu2_port"]))
+            result = _resume_or_restage(
+                cpu1, cpu2, images, max_current_limit=max_current_limit,
+                through_broker=True, directory=directory, runtime_dir=runtime_dir,
+                clear_faults=clear_faults, **init_kwargs,
+            )
+            controllers = result if motors is not None else [result]
+            with _enter_sessions(controllers, restore_settings=restore_settings):
+                yield result
+            return
+
+        try:
+            cpu1 = _connect_existing(stack, port)
+            cpu2 = _connect_existing(stack, port + 1)
+        except OSError:
+            stack.close()
+            if keep_server:
+                start_dss_server(ccs_root=ccs_root, port=port, runtime=runtime_dir)
+                try:
+                    broker = start_broker(port=port, runtime=runtime_dir)
+                    cpu1 = _connect_halted(stack, int(broker["cpu1_port"]))
+                    cpu2 = _connect_halted(stack, int(broker["cpu2_port"]))
+                    stage(cpu1, cpu2, images)
+                    result = _initialize(cpu1, cpu2, images, max_current_limit=max_current_limit,
+                                         skip_verify=True, **init_kwargs)
+                    _record_active_directory(runtime_dir, directory)
+                except BaseException:
+                    stack.close()
+                    stop_dss_server(port=port, runtime=runtime_dir)
+                    raise
+                print(
+                    f"Persistent TI server kept running on ports {port}/{port + 1}. "
+                    "Use --stop-server when finished.",
+                    flush=True,
+                )
+            else:
+                stack.enter_context(
+                    managed_dss_server(
+                        prefix="orca-ti-dss-",
+                        ccs_root=ccs_root,
+                        port=port,
+                        runtime=runtime_dir,
+                    )
+                )
+                cpu1 = _connect_halted(stack, port)
+                cpu2 = _connect_halted(stack, port + 1)
+                stage(cpu1, cpu2, images)
+                result = _initialize(cpu1, cpu2, images, max_current_limit=max_current_limit,
+                                     skip_verify=True, **init_kwargs)
+        else:
+            result = _resume_or_restage(
+                cpu1, cpu2, images, max_current_limit=max_current_limit,
+                through_broker=False, directory=directory, runtime_dir=runtime_dir,
+                clear_faults=clear_faults, **init_kwargs,
+            )
+        controllers = result if motors is not None else [result]
+        with _enter_sessions(controllers, restore_settings=restore_settings):
+            yield result
 
 
 @contextmanager
@@ -443,69 +534,17 @@ def open_or_boot_ram_motors(
     clear_faults=False,
 ):
     """Reuse an active session broker / DSS server or boot one once for multiple CPU1 motors."""
-    selected = _normalize_motors(motors=motors)
-    images = check_pair(directory)
-    runtime_dir = persistent_runtime_directory(port)
-    with ExitStack() as stack:
-        broker = read_broker_info(runtime_dir)
-        if broker is not None:
-            cpu1 = _connect_existing(stack, int(broker["cpu1_port"]))
-            cpu2 = _connect_existing(stack, int(broker["cpu2_port"]))
-            controllers = _resume_or_restage(
-                cpu1, cpu2, images, motors=selected, max_current_limit=max_current_limit,
-                through_broker=True, directory=directory, runtime_dir=runtime_dir,
-                clear_faults=clear_faults,
-            )
-            with _enter_sessions(controllers, restore_settings=restore_settings):
-                yield controllers
-            return
-
-        try:
-            cpu1 = _connect_existing(stack, port)
-            cpu2 = _connect_existing(stack, port + 1)
-        except OSError:
-            stack.close()
-            if keep_server:
-                start_dss_server(ccs_root=ccs_root, port=port, runtime=runtime_dir)
-                try:
-                    broker = start_broker(port=port, runtime=runtime_dir)
-                    cpu1 = _connect_halted(stack, int(broker["cpu1_port"]))
-                    cpu2 = _connect_halted(stack, int(broker["cpu2_port"]))
-                    stage(cpu1, cpu2, images)
-                    controllers = _initialize(cpu1, cpu2, images, motors=selected,
-                                              max_current_limit=max_current_limit, skip_verify=True)
-                    _record_active_directory(runtime_dir, directory)
-                except BaseException:
-                    stack.close()
-                    stop_dss_server(port=port, runtime=runtime_dir)
-                    raise
-                print(
-                    f"Persistent TI server kept running on ports {port}/{port + 1}. "
-                    "Use --stop-server when finished.",
-                    flush=True,
-                )
-            else:
-                stack.enter_context(
-                    managed_dss_server(
-                        prefix="orca-ti-dss-",
-                        ccs_root=ccs_root,
-                        port=port,
-                        runtime=runtime_dir,
-                    )
-                )
-                cpu1 = _connect_halted(stack, port)
-                cpu2 = _connect_halted(stack, port + 1)
-                stage(cpu1, cpu2, images)
-                controllers = _initialize(cpu1, cpu2, images, motors=selected,
-                                          max_current_limit=max_current_limit, skip_verify=True)
-        else:
-            controllers = _resume_or_restage(
-                cpu1, cpu2, images, motors=selected, max_current_limit=max_current_limit,
-                through_broker=False, directory=directory, runtime_dir=runtime_dir,
-                clear_faults=clear_faults,
-            )
-        with _enter_sessions(controllers, restore_settings=restore_settings):
-            yield controllers
+    with _open_or_boot_sessions(
+        directory=directory,
+        port=port,
+        ccs_root=ccs_root,
+        restore_settings=restore_settings,
+        motors=motors,
+        max_current_limit=max_current_limit,
+        keep_server=keep_server,
+        clear_faults=clear_faults,
+    ) as controllers:
+        yield controllers
 
 
 @contextmanager
@@ -521,71 +560,20 @@ def open_or_boot_ram_motor(
     clear_faults=False,
 ):
     """Reuse an active session broker / DSS server or boot one once."""
-    images = check_pair(directory)
-    runtime_dir = persistent_runtime_directory(port)
-    with ExitStack() as stack:
-        broker = read_broker_info(runtime_dir)
-        if broker is not None:
-            cpu1 = _connect_existing(stack, int(broker["cpu1_port"]))
-            cpu2 = _connect_existing(stack, int(broker["cpu2_port"]))
-            controller = _resume_or_restage(
-                cpu1, cpu2, images, motor=motor, max_current_limit=max_current_limit,
-                through_broker=True, directory=directory, runtime_dir=runtime_dir,
-                clear_faults=clear_faults,
-            )
-            with controller._session(restore_settings=restore_settings):
-                yield controller
-            return
-
-        try:
-            cpu1 = _connect_existing(stack, port)
-            cpu2 = _connect_existing(stack, port + 1)
-        except OSError:
-            stack.close()
-            if keep_server:
-                start_dss_server(ccs_root=ccs_root, port=port, runtime=runtime_dir)
-                try:
-                    broker = start_broker(port=port, runtime=runtime_dir)
-                    cpu1 = _connect_halted(stack, int(broker["cpu1_port"]))
-                    cpu2 = _connect_halted(stack, int(broker["cpu2_port"]))
-                    stage(cpu1, cpu2, images)
-                    controller = _initialize(cpu1, cpu2, images, motor=motor,
-                                             max_current_limit=max_current_limit, skip_verify=True)
-                    _record_active_directory(runtime_dir, directory)
-                except BaseException:
-                    stack.close()
-                    stop_dss_server(port=port, runtime=runtime_dir)
-                    raise
-                print(
-                    f"Persistent TI server kept running on ports {port}/{port + 1}. "
-                    "Use --stop-server when finished.",
-                    flush=True,
-                )
-            else:
-                stack.enter_context(
-                    managed_dss_server(
-                        prefix="orca-ti-dss-",
-                        ccs_root=ccs_root,
-                        port=port,
-                        runtime=runtime_dir,
-                    )
-                )
-                cpu1 = _connect_halted(stack, port)
-                cpu2 = _connect_halted(stack, port + 1)
-                stage(cpu1, cpu2, images)
-                controller = _initialize(cpu1, cpu2, images, motor=motor,
-                                         max_current_limit=max_current_limit, skip_verify=True)
-        else:
-            controller = _resume_or_restage(
-                cpu1, cpu2, images, motor=motor, max_current_limit=max_current_limit,
-                through_broker=False, directory=directory, runtime_dir=runtime_dir,
-                clear_faults=clear_faults,
-            )
-        with controller._session(restore_settings=restore_settings):
-            yield controller
+    with _open_or_boot_sessions(
+        directory=directory,
+        port=port,
+        ccs_root=ccs_root,
+        restore_settings=restore_settings,
+        motor=motor,
+        max_current_limit=max_current_limit,
+        keep_server=keep_server,
+        clear_faults=clear_faults,
+    ) as controller:
+        yield controller
 
 
-def main():
+def main(argv=None):
     from .cli import run_console, run_easy_controls
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -593,7 +581,7 @@ def main():
     parser.add_argument("--port", type=int, default=4444)
     parser.add_argument("--directory", default=OUT)
     parser.add_argument("--motor", type=str.upper, choices=SUPPORTED_MOTORS, default="M1")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.action != "stage":
         console = run_easy_controls if args.action == "easy" else run_console
         with open_ram_motor(directory=args.directory, port=args.port,
@@ -605,3 +593,10 @@ def main():
             cpu1 = _connect_halted(stack, args.port)
             cpu2 = _connect_halted(stack, args.port + 1)
             stage(cpu1, cpu2, images)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as error:
+        raise SystemExit(str(error)) from None

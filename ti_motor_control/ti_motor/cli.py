@@ -66,6 +66,47 @@ def _display(result):
         print(result)
 
 
+def _print_help(motor):
+    print("\n".join(COMMANDS.values()))
+    print("get all   read FIELD   FIELD VALUE   clear   exit")
+    for field, (address, _, description) in motor.fields.items():
+        print(f"  {field:24} 0x{address:08X}  {description}")
+
+
+def _print_easy_status(motor):
+    status = motor.get_status()
+    active = "Active" if status["flagRunIdentAndOnLine"] else "Inactive"
+    requested = "on" if status[RUN_REQUEST] else "off"
+    print(f"{active} (run request {requested})")
+    target = motor.get_velocity_target()
+    ramped = motor.get("speed_int_Hz")
+    measured = motor.get_velocity()
+    filtered = motor.get("speedFilter_Hz")
+    print(f"Speed (electrical Hz)  target {target:g}, ramped {ramped:.3f}, "
+          f"measured {measured:.3f}, filtered {filtered:.3f}")
+    current = motor.get_current()
+    demand = motor.get("IsRef_A")
+    limit = motor.get_current_limit()
+    print(f"Current (A)  measured {current:.3f}, demand {demand:.3f}, limit {limit:g}")
+    print(f"DC bus {status['VdcBus_V']:.2f} V, controller state {motor.get('motorState')}, "
+          f"encoder count {motor.get_position('counts')}")
+    print(f"Faults now 0x{status['faultMtrNow']:04X}, active 0x{status['faultMtrUse']:04X}")
+    if (status["faultMtrNow"] | status["faultMtrUse"]) & ENCODER_FEEDBACK_FAULT:
+        print("Encoder feedback fault (0x1000)")
+        try:
+            encoder = motor.get_encoder_status()
+        except RuntimeError as error:
+            print(f"Encoder details unavailable. {error}")
+        else:
+            print(f"Encoder SPI framing fault {encoder['spi_framing_fault']}, "
+                  f"feedback lost during run {encoder['feedback_lost_while_running']}, "
+                  f"valid sample seen {encoder['has_valid_sample']}")
+            print(f"Encoder rejected frames in a row {encoder['consecutive_rejected_frames']}, "
+                  f"CRC error counter {encoder['crc_errors']}")
+    delay = motor.get("stopWaitTimeCnt") * MONITOR_TICK_SECONDS
+    print(f"Restart delay remaining {delay:.1f} s")
+
+
 def run_console(motor):
     label = getattr(motor, "motor", "M1")
     print(f"{label} ready. Type help for commands, stop to stop {label}, or exit to finish.")
@@ -82,10 +123,7 @@ def run_console(motor):
             if command in ("exit", "quit"):
                 return
             if command == "help":
-                print("\n".join(COMMANDS.values()))
-                print("get all   read FIELD   FIELD VALUE   clear   exit")
-                for field, (address, _, description) in motor.fields.items():
-                    print(f"  {field:24} 0x{address:08X}  {description}")
+                _print_help(motor)
             elif command == "clear":
                 os.system("cls" if os.name == "nt" else "clear")
             else:
@@ -130,37 +168,7 @@ def run_easy_controls(motor):
                     motor.set_velocity(value)
                     print(f"Target set to {motor.get_velocity_target():g} Hz.")
             elif action == "4":
-                status = motor.get_status()
-                active = "Active" if status["flagRunIdentAndOnLine"] else "Inactive"
-                requested = "on" if status[RUN_REQUEST] else "off"
-                print(f"{active} (run request {requested})")
-                target = motor.get_velocity_target()
-                ramped = motor.get("speed_int_Hz")
-                measured = motor.get_velocity()
-                filtered = motor.get("speedFilter_Hz")
-                print(f"Speed (electrical Hz)  target {target:g}, ramped {ramped:.3f}, "
-                      f"measured {measured:.3f}, filtered {filtered:.3f}")
-                current = motor.get_current()
-                demand = motor.get("IsRef_A")
-                limit = motor.get_current_limit()
-                print(f"Current (A)  measured {current:.3f}, demand {demand:.3f}, limit {limit:g}")
-                print(f"DC bus {status['VdcBus_V']:.2f} V, controller state {motor.get('motorState')}, "
-                      f"encoder count {motor.get_position('counts')}")
-                print(f"Faults now 0x{status['faultMtrNow']:04X}, active 0x{status['faultMtrUse']:04X}")
-                if (status["faultMtrNow"] | status["faultMtrUse"]) & ENCODER_FEEDBACK_FAULT:
-                    print("Encoder feedback fault (0x1000)")
-                    try:
-                        encoder = motor.get_encoder_status()
-                    except RuntimeError as error:
-                        print(f"Encoder details unavailable. {error}")
-                    else:
-                        print(f"Encoder SPI framing fault {encoder['spi_framing_fault']}, "
-                              f"feedback lost during run {encoder['feedback_lost_while_running']}, "
-                              f"valid sample seen {encoder['has_valid_sample']}")
-                        print(f"Encoder rejected frames in a row {encoder['consecutive_rejected_frames']}, "
-                              f"CRC error counter {encoder['crc_errors']}")
-                delay = motor.get("stopWaitTimeCnt") * MONITOR_TICK_SECONDS
-                print(f"Restart delay remaining {delay:.1f} s")
+                _print_easy_status(motor)
             else:
                 print("Choose 1, 2, 3, 4, or Q.")
         except EOFError:

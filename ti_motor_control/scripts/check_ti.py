@@ -3,10 +3,15 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 import time
 
-from DSSClient import DSSClient
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from ti_motor import MotorController
+from ti_motor._dss import DSSClient
 
 
 def main():

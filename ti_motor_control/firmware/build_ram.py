@@ -10,13 +10,19 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import zipfile
 
-from check_images import verify_image
-from motor_feedback import prepare_feedback, replace_once
-
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
+ROOT = HERE.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from motor_feedback import prepare_feedback, replace_once
+from ti_motor._ram_images import verify_image
+
 OUTPUT = ROOT / "build/ti-ram"
 SOURCE = ROOT / "build/ti-bringup/firmware-sources.zip"
 SOURCE_HASH = "0a50a9bc37c1a74c4e9c61ec6f84478ab6f6cd7ed79a665af97adc0b77d52b76"

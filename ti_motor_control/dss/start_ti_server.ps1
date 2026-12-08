@@ -2,7 +2,7 @@
 param(
     [string]$Ccxml,
     [string]$CcsRoot = 'C:\ti\ccs1281\ccs',
-    [string]$RuntimeDirectory = (Join-Path $PSScriptRoot '..\..\build\ti-session'),
+    [string]$RuntimeDirectory = (Join-Path $PSScriptRoot '..\build\ti-session'),
     [ValidateRange(1024, 65534)][int]$Port = 4444,
     [ValidateRange(25, 300)][int]$StartupTimeoutSeconds = 120,
     [switch]$PrepareOnly,
@@ -33,7 +33,7 @@ if ($Stop) {
 }
 
 if (-not $Ccxml) {
-    $Ccxml = Join-Path $PSScriptRoot '..\..\build\ti-bringup\target-cjtag.ccxml'
+    $Ccxml = Join-Path $PSScriptRoot '..\build\ti-bringup\target-cjtag.ccxml'
     if (-not (Test-Path -LiteralPath $Ccxml)) {
         throw 'Supply -Ccxml with the F28P65x target configuration.'
     }

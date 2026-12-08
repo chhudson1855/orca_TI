@@ -1,5 +1,6 @@
 """Check the actual C28x ELF load ranges before a RAM debug session."""
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -72,5 +73,12 @@ def check_pair(directory=OUT):
     return images
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", nargs="?", type=Path, default=OUT)
+    check_pair(parser.parse_args(argv).directory)
+    return 0
+
+
 if __name__ == "__main__":
-    check_pair()
+    raise SystemExit(main())

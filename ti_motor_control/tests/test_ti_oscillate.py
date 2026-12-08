@@ -881,9 +881,10 @@ class OscillateTests(unittest.TestCase):
         self.assertEqual(summary["gear_ratios"], {"M1": 30.0, "M2": 15.0})
 
     def test_build_ram_prepare_encoder_inits_patches_only_hand_id_4(self):
-        ram_test_dir = str((Path(__file__).resolve().parents[1] / "scripts/superomegatests/ram_test").resolve())
-        with patch.object(sys, "path", [ram_test_dir, *sys.path]):
+        firmware_dir = str((Path(__file__).resolve().parents[1] / "firmware").resolve())
+        with patch.object(sys, "path", [firmware_dir, *sys.path]):
             build_ram = importlib.import_module("build_ram")
+        self.assertTrue(build_ram.SOURCE.is_file())
         sample = """#define HAND_ID     4
 #if (HAND_ID == 1)
 #define HAND_M1_ENC_INIT        (6860.0f)

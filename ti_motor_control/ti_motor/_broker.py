@@ -7,7 +7,6 @@ from pathlib import Path
 import socket
 import socketserver
 import threading
-import time
 
 from ._dss import DSSClient
 
@@ -56,6 +55,10 @@ class _ProxyServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 class _ProxyHandler(socketserver.StreamRequestHandler):
+    def _send_reply(self, reply):
+        self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
+        self.wfile.flush()
+
     def handle(self):
         while True:
             raw = self.rfile.readline()
@@ -64,28 +67,22 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
             try:
                 command = json.loads(raw)
             except ValueError:
-                reply = {"status": "FAIL", "message": "Invalid JSON command"}
-                self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
-                self.wfile.flush()
+                self._send_reply({"status": "FAIL", "message": "Invalid JSON command"})
                 continue
 
             if command.get("name") == "__shutdown__":
-                self.wfile.write((json.dumps({"status": "OK"}) + "\n").encode("utf-8"))
-                self.wfile.flush()
+                self._send_reply({"status": "OK"})
                 self.server.on_shutdown()
                 return
 
             try:
                 reply = self.server.bridge.execute(command)
             except (OSError, ConnectionError) as error:
-                reply = {"status": "FAIL", "message": str(error)}
-                self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
-                self.wfile.flush()
+                self._send_reply({"status": "FAIL", "message": str(error)})
                 self.server.on_shutdown()
                 return
 
-            self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
-            self.wfile.flush()
+            self._send_reply(reply)
 
 
 def run_broker(*, dss_port, runtime_dir):

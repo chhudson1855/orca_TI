@@ -66,6 +66,16 @@ class RamStageTests(unittest.TestCase):
         upload.assert_called_once_with(cpu1, "cpu1", images["cpu1"])
         cpu2.execute.assert_not_called()
 
+    def test_dss_and_firmware_assets_exist_at_expected_locations(self):
+        root = Path(__file__).resolve().parents[1]
+        server_cmd = bench_ram._server_command(root / "build/ti-session")
+        server_ps1 = Path(server_cmd[server_cmd.index("-File") + 1])
+        self.assertTrue(server_ps1.is_file())
+        self.assertTrue((server_ps1.parent / "ti_server.js").is_file())
+        self.assertTrue((root / "firmware/check_images.py").is_file())
+        self.assertTrue((root / "firmware/build_ram.py").is_file())
+        self.assertTrue((root / "scripts/check_ti.py").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

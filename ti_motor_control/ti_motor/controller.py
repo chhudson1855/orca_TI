@@ -388,12 +388,11 @@ class MotorController:
             raise ValueError("Stroke seconds must be a finite number")
 
         def log_event(name, info):
-            if name == "turnaround":
-                pos = f"{info['turns']:.2f} turns" if "turns" in info else f"{info['stroke_s']:.2f} s"
-                print(f"  turnaround cycle {info['cycle']} ({pos})", flush=True)
-            elif name == "cycle_done":
-                pos = f"{info['turns']:.2f} turns" if "turns" in info else f"{info['stroke_s']:.2f} s"
-                print(f"  cycle {info['cycle']} complete ({pos})", flush=True)
+            if name not in ("turnaround", "cycle_done"):
+                return
+            pos = f"{info['turns']:.2f} turns" if "turns" in info else f"{info['stroke_s']:.2f} s"
+            label = f"turnaround cycle {info['cycle']}" if name == "turnaround" else f"cycle {info['cycle']} complete"
+            print(f"  {label} ({pos})", flush=True)
 
         try:
             wait_restart_delay(self)

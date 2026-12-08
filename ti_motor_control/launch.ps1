@@ -13,9 +13,8 @@ $settings = Get-Content -LiteralPath (Join-Path $packageRoot 'settings.json') -R
 $ccsRoot = [string]$settings.CcsRoot
 $port = [int]$settings.Port
 if ($port -lt 1024 -or $port -gt 65534) { throw 'Port must be between 1024 and 65534.' }
-$serverScript = Join-Path $packageRoot 'scripts\superomegatests\start_ti_server.ps1'
-$benchScript = Join-Path $packageRoot 'scripts\superomegatests\ram_test\bench_ram.py'
-$imageCheck = Join-Path $packageRoot 'scripts\superomegatests\ram_test\check_images.py'
+$serverScript = Join-Path $packageRoot 'dss\start_ti_server.ps1'
+$imageCheck = Join-Path $packageRoot 'firmware\check_images.py'
 $ccxml = Join-Path $packageRoot 'build\ti-bringup\target-cjtag.ccxml'
 $ramDirectory = Join-Path $packageRoot 'build\ti-ram'
 $runtimeIdentity = $packageRoot
@@ -75,7 +74,7 @@ function Start-ControlSession([string]$Mode, [string]$SelectedMotor) {
     Write-Host 'Initialization briefly enables PWM on all six channels for current-offset calibration.'
     Write-Host "Use the documented Leadshine setup and 0.3 A $SelectedMotor profile."
     try {
-        & $script:pythonCommand @script:pythonArgs -u $benchScript $Mode --port $port --motor $SelectedMotor --directory $ramDirectory
+        & $script:pythonCommand @script:pythonArgs -u -m ti_motor.ram $Mode --port $port --motor $SelectedMotor --directory $ramDirectory
         if ($LASTEXITCODE -ne 0) {
             throw 'Control session failed. If communication was lost, switch off motor supply power and follow README.md.'
         }
@@ -94,7 +93,7 @@ function Invoke-Operation([string]$SelectedAction) {
             Write-Host 'CPU1 will run to its RAM staging gate. Both cores finish halted.'
             & $serverScript -Ccxml $ccxml -CcsRoot $ccsRoot -Port $port -RuntimeDirectory $runtime
             try {
-                & $script:pythonCommand @script:pythonArgs -u $benchScript stage --port $port --directory $ramDirectory
+                & $script:pythonCommand @script:pythonArgs -u -m ti_motor.ram stage --port $port --directory $ramDirectory
                 if ($LASTEXITCODE -ne 0) { throw 'RAM staging failed. See the runtime logs and README.md.' }
             } catch {
                 Stop-Server

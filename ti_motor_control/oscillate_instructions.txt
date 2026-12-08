@@ -41,32 +41,28 @@ Prerequisites & Safety
 
 Quick Start
 -----------
-Option 0 - 
-add --mj flag to whichever is mj motor
+Common presets (add `--mj` when using the MJ motor profile):
 
-boot persistant server
-py -3 oscillate_motor.py --keep-server --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+  Boot persistent server and run M1:
+    py -3 oscillate_motor.py --keep-server --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
-m1
-py -3 oscillate_motor.py --clear-faults --keep-server --motor M1 --stroke-s 0.7 --speed 2.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
-m2
-py -3 oscillate_motor.py --clear-faults --keep-server --motor M2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+  Run M1 or M2 individually (clearing recoverable latched faults):
+    py -3 oscillate_motor.py --clear-faults --keep-server --motor M1 --stroke-s 0.7 --speed 2.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+    py -3 oscillate_motor.py --clear-faults --keep-server --motor M2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
-run again
-py -3 oscillate_motor.py --clear-faults --clear-faults --motor M1 --stroke-s 0.7 --speed 1.5 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
-py -3 oscillate_motor.py --clear-faults --motor M2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+  Re-run against the already-running persistent server (~1-2 s attach):
+    py -3 oscillate_motor.py --clear-faults --motor M1 --stroke-s 0.7 --speed 1.5 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+    py -3 oscillate_motor.py --clear-faults --motor M2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
-stop server
-py -3 oscillate_motor.py --stop-server
+  Run both motors together (one-shot vs persistent, forward vs mirrored):
+    py -3 oscillate_motor.py --clear-faults --motor both --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+    py -3 oscillate_motor.py --keep-server --clear-faults --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
-double forward no persist
-py -3 oscillate_motor.py --clear-faults --motor both --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+  MJ bench setup (M1=mj 30:1 enc=16, M2=non-mj 15:1 enc=62; runs M1=10 Hz, M2=5 Hz):
+    py -3 oscillate_motor.py --keep-server --clear-faults --mj --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
-double inverted persist
-py -3 oscillate_motor.py --keep-server --clear-faults --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
-
-MJ bench setup (M1=mj 30:1 enc=16, M2=non-mj 15:1 enc=62; runs M1=10 Hz, M2=5 Hz)
-py -3 oscillate_motor.py --keep-server --clear-faults --mj --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+  Stop the persistent server when finished:
+    py -3 oscillate_motor.py --stop-server
 
 Option 1 - From the existing terminal prompt (after pressing 3 in motor_control.bat):
   1. Run motor_control.bat (or motor_control_m2_moved.bat for M1 moved to M2).
