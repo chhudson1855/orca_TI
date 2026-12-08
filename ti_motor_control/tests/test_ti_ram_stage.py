@@ -32,6 +32,18 @@ class RamStageTests(unittest.TestCase):
         verify_image(Path("cpu1.out"), "cpu1", data)
         self.assertEqual(list(bench_ram.initialized_chunks(data)), [(0xA000, "13330,30806")])
 
+    def test_initialized_chunks_batches_up_to_4096_bytes(self):
+        data = bytearray(52 + 32 + 5000)
+        struct.pack_into("<16sHHIIIIIHHHHHH", data, 0, b"\x7fELF\x01\x01\x01", 2, 141, 1,
+                         0xA000, 52, 0, 0, 52, 32, 1, 40, 0, 0)
+        struct.pack_into("<8I", data, 52, 1, 84, 0xA000, 0xA000, 5000, 5000, 5, 2)
+        chunks = list(bench_ram.initialized_chunks(data))
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0][0], 0xA000)
+        self.assertEqual(len(chunks[0][1].split(",")), 2048)
+        self.assertEqual(chunks[1][0], 0xA000 + 2048)
+        self.assertEqual(len(chunks[1][1].split(",")), 452)
+
     def test_flash_destination_rejected_with_valid_ram_entry(self):
         data = executable()
         struct.pack_into("<II", data, 52 + 8, 0x80000, 0x80000)

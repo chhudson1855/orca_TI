@@ -125,14 +125,47 @@ def _normalize_motor(motor):
     return name
 
 
+def format_encoder_fault(motor):
+    """Best-effort formatting of MT6826S diagnostic counters when fault 0x1000 is set."""
+    getter = getattr(motor, "get_encoder_status", None)
+    if getter is None:
+        return ""
+    try:
+        enc = getter()
+    except (OSError, RuntimeError, ValueError, KeyError):
+        return ""
+    if not isinstance(enc, dict):
+        return ""
+    return (
+        f" (spi_framing_fault={enc.get('spi_framing_fault')}, "
+        f"feedback_lost_while_running={enc.get('feedback_lost_while_running')}, "
+        f"consecutive_rejected_frames={enc.get('consecutive_rejected_frames')}, "
+        f"crc_errors={enc.get('crc_errors')})"
+    )
+
+
+def wait_restart_delay(motor):
+    """Wait out the firmware's ~10 s post-stop cooldown if stopWaitTimeCnt is non-zero."""
+    wait_ticks = motor.get("stopWaitTimeCnt")
+    if not wait_ticks:
+        return
+    print(f"Waiting {wait_ticks * MONITOR_TICK_SECONDS:.1f} s for restart delay...", flush=True)
+    deadline = time.monotonic() + wait_ticks * MONITOR_TICK_SECONDS + 2.0
+    while motor.get("stopWaitTimeCnt"):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Restart delay did not clear in time")
+        time.sleep(0.1)
+
+
 class MotorController:
     """Access a CPU1 motor on a verified F28P65x DSS session. Use connect() or open_ram_motor()."""
 
-    def __init__(self, client, program, *, motor="M1"):
+    def __init__(self, client, program, *, motor="M1", verify=True):
         self._client = client
         self._run_requested = False
         self.motor = _normalize_motor(motor)
-        _command(client, "verifyProgram", program=str(Path(program).resolve()))
+        if verify:
+            _command(client, "verifyProgram", program=str(Path(program).resolve()))
         fields = self._resolve_fields(MOTOR_FIELDS)
         self._fields = {}
         self._startup_settings = {}
@@ -321,39 +354,48 @@ class MotorController:
             time.sleep(0.02)
         self._run_requested = False
 
-    def oscillate(self, rotations=3.0, cycles=1, speed_hz=5.0):
-        """Move back and forth by ``rotations`` turns for ``cycles`` round trips (0 = until Ctrl+C)."""
-        from .oscillate import oscillate_rotations
+    def oscillate(self, rotations=3.0, cycles=1, speed_hz=5.0, cycle_delay_ms=0.0, stroke_s=None):
+        """Move back and forth by ``rotations`` turns (or ``stroke_s`` seconds) for ``cycles`` round trips."""
+        from .oscillate import oscillate_rotations, oscillate_timed
 
         try:
             rotations_val = float(rotations)
             cycles_val = int(cycles)
             speed_val = float(speed_hz)
+            delay_val = float(cycle_delay_ms)
+            stroke_val = None if stroke_s is None else float(stroke_s)
         except (TypeError, ValueError) as error:
-            raise ValueError("Usage: oscillate [ROTATIONS] [CYCLES] [SPEED_HZ]") from error
-        if not math.isfinite(rotations_val) or not math.isfinite(speed_val):
-            raise ValueError("Rotations and speed must be finite numbers")
+            raise ValueError("Usage: oscillate [ROTATIONS] [CYCLES] [SPEED_HZ] [CYCLE_DELAY_MS] [STROKE_S]") from error
+        if not math.isfinite(rotations_val) or not math.isfinite(speed_val) or not math.isfinite(delay_val):
+            raise ValueError("Rotations, speed, and delay must be finite numbers")
+        if stroke_val is not None and not math.isfinite(stroke_val):
+            raise ValueError("Stroke seconds must be a finite number")
 
         def log_event(name, info):
             if name == "turnaround":
-                print(f"  turnaround cycle {info['cycle']} ({info['turns']:.2f} turns)", flush=True)
+                pos = f"{info['turns']:.2f} turns" if "turns" in info else f"{info['stroke_s']:.2f} s"
+                print(f"  turnaround cycle {info['cycle']} ({pos})", flush=True)
             elif name == "cycle_done":
-                print(f"  cycle {info['cycle']} complete ({info['turns']:.2f} turns)", flush=True)
+                pos = f"{info['turns']:.2f} turns" if "turns" in info else f"{info['stroke_s']:.2f} s"
+                print(f"  cycle {info['cycle']} complete ({pos})", flush=True)
 
         try:
-            wait_ticks = self.get("stopWaitTimeCnt")
-            if wait_ticks:
-                print(f"Waiting {wait_ticks * MONITOR_TICK_SECONDS:.1f} s for restart delay...", flush=True)
-                deadline = time.monotonic() + wait_ticks * MONITOR_TICK_SECONDS + 2.0
-                while self.get("stopWaitTimeCnt"):
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("Restart delay did not clear in time")
-                    time.sleep(0.1)
+            wait_restart_delay(self)
+            if stroke_val is not None:
+                return oscillate_timed(
+                    self,
+                    stroke_s=stroke_val,
+                    cycles=cycles_val,
+                    speed_hz=speed_val,
+                    cycle_delay_s=delay_val / 1000.0,
+                    on_event=log_event,
+                )
             return oscillate_rotations(
                 self,
                 rotations=rotations_val,
                 cycles=cycles_val,
                 speed_hz=speed_val,
+                cycle_delay_s=delay_val / 1000.0,
                 on_event=log_event,
             )
         except KeyboardInterrupt:

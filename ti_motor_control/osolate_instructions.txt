@@ -4,13 +4,13 @@ oscillate_motor.py - Instructions of Use
 Purpose
 -------
 Runs a TI TIDA-010992 motor back and forth by a target number of rotations
-(default: 3.0 rotations = 98,304 MT6826S encoder counts) using host-side velocity
-control over the XDS110 debug link.
+(default: 3.0 rotations = 98,304 MT6826S encoder counts) or timed strokes
+using host-side velocity control over the XDS110 debug link.
 
 Because the firmware does not include a closed-loop position controller, the
-script starts the motor once, polls the 15-bit encoder (32,768 counts/turn),
-and flips speedRef_Hz between +speed and -speed while keeping the drive enabled.
-This avoids the firmware's ~10-second stop/restart lockout at turnarounds.
+script starts the motor once and flips speedRef_Hz between +speed and -speed
+while keeping the drive enabled. This avoids the firmware's ~10-second
+stop/restart lockout at turnarounds and between cycles.
 
 
 Prerequisites & Safety
@@ -19,108 +19,207 @@ Prerequisites & Safety
    - TIDA-010992 E1 board powered with logic/bench supply and XDS110 connected.
    - Code Composer Studio (default C:\ti\ccs1281\ccs) configured in settings.json,
      with any CCS debug session closed so the probe is free.
-   - Python 3.10 or newer.
+   - Python 3.10 or newer (use "py -3" on Windows if "python" opens the
+     Microsoft Store shortcut).
 2. Before running:
    - Keep the motor unloaded and all mechanisms clear of hard stops.
    - Keep the physical bench supply switch within reach. If JTAG communication
-     drops mid-run (for example, error -1135), Python cannot command a stop;
-     switch off motor supply power at the source.
+     drops mid-run (for example, error -1135 / 0x200000), Python cannot command
+     a stop; switch off motor supply power at the source.
    - Initialization briefly enables PWM on all six motor channels for
      current-offset calibration.
-3. Motion accuracy note:
-   - Because speed reversals are polled over JTAG and the final stop disables
-     PWM while moving, expect slight overshoot at turnarounds and coasting at
-     the end of the final cycle.
+3. Motion accuracy & speed note:
+   - Because reversals are commanded over JTAG and the final stop disables PWM
+     while moving, expect slight overshoot at turnarounds and coasting at the
+     end of the final cycle.
    - The Leadshine profile's nominal minimum speed is 5.0 Hz (5 rev/s with 1
-     pole pair). Speeds below 5.0 Hz print a warning and are unverified.
+     pole pair). Speeds below 5.0 Hz print a warning and are unverified; at
+     1.0 Hz the motor may not overcome static friction within short strokes, and
+     at 4.0-5.0 Hz in encoder mode a single JTAG poll can exceed the 0.45-turn
+     wrap safety limit. Use --stroke-s / --timed for reliable 4.0-5.0 Hz sweeps.
 
 
 Quick Start
 -----------
+Option 0 - 
+boot persistant server
+py -3 oscillate_motor.py --keep-server --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+
+m1
+py -3 oscillate_motor.py --keep-server --motor M1 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+m2
+py -3 oscillate_motor.py --keep-server --motor M2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+
+run again
+py -3 oscillate_motor.py --clear-faults --motor M1 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+py -3 oscillate_motor.py --clear-faults --motor M2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+
+stop server
+py -3 oscillate_motor.py --stop-server
+
+double forward no persist
+py -3 oscillate_motor.py --clear-faults --motor both --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+
+double inverted persist
+py -3 oscillate_motor.py --keep-server --clear-faults --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+
 Option 1 - From the existing terminal prompt (after pressing 3 in motor_control.bat):
   1. Run motor_control.bat (or motor_control_m2_moved.bat for M1 moved to M2).
   2. Choose 2 (Boot RAM and verify both cores), then 3 (Operate M1/M2).
   3. At the ti-motor (M1)> prompt, run:
-       oscillate              (3.0 rotations out and back, 1 cycle, 5.0 Hz)
-       oscillate 3 5          (3.0 rotations out and back, 5 cycles)
-       oscillate 3 0          (continuous back-and-forth until Ctrl+C)
-       oscillate 3 2 5.0      (specify rotations, cycles, and speed_hz)
+       oscillate                  (3.0 rotations out and back, 1 cycle, 5.0 Hz)
+       oscillate 3 5              (3.0 rotations out and back, 5 cycles)
+       oscillate 3 0              (continuous back-and-forth until Ctrl+C)
+       oscillate 1 5 5.0 1000 0.7 (timed: 0.7 s strokes, 5 cycles, 5 Hz, 1 s cycle delay)
      If you ran "stop" right before, oscillate waits out the ~10 s firmware
      restart delay automatically and then starts. On Ctrl+C, it stops the
      motor and returns you to the ti-motor> prompt.
 
-Option 2 - Standalone Python script (boots, runs, and stops server for you):
+Option 2 - Standalone Python script (one-shot or fast persistent mode):
   Open a terminal in the ti_motor_control folder:
 
   1. Verify RAM images and preview settings without connecting hardware:
-       python oscillate_motor.py --dry-run
+       py -3 oscillate_motor.py --dry-run
 
-  2. Run the default 3-rotation out-and-back cycle on M1 at 5.0 Hz:
-       python oscillate_motor.py
+  2. Fast persistent workflow (recommended when running multiple tests):
+     Boot once and leave the TI debug server running in the background:
+       py -3 oscillate_motor.py --keep-server --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
-  3. Run on the moved M1->M2 bench setup (loads build/ti-ram-m2-moved):
-       python oscillate_motor.py --moved-m2
+     Every subsequent run automatically detects the running server, resumes
+     the already-initialized cores in ~1-2 seconds (skipping DSS startup,
+     RAM upload, and calibration), and leaves the persistent server running:
+       py -3 oscillate_motor.py --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
-  4. Run continuously until you press Ctrl+C:
-       python oscillate_motor.py --cycles 0
+     When you are finished for the session, shut down the persistent server:
+       py -3 oscillate_motor.py --stop-server
 
-  5. Run 5 cycles with a 200 ms pause at each turnaround:
-       python oscillate_motor.py --cycles 5 --dwell-ms 200
+  3. One-shot run (boots server, runs, and stops server automatically):
+       py -3 oscillate_motor.py --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+
+  4. Run on the moved M1->M2 bench setup (loads build/ti-ram-m2-moved):
+       py -3 oscillate_motor.py --moved-m2 --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
+
+  5. Run continuously until you press Ctrl+C:
+       py -3 oscillate_motor.py --stroke-s 0.7 --speed 5.0 --cycles 0 --cycle-delay-ms 1000 --poll-ms 250
 
   6. Attach to a session already booted with "2 - Boot RAM" in motor_control.bat:
-       python oscillate_motor.py --staged --motor M1
+       py -3 oscillate_motor.py --staged --motor M1 --stroke-s 0.7 --speed 5.0
+
+  7. Move both M1 and M2 simultaneously (requires --timed or --stroke-s; add
+     --m2-invert if M2 is mirrored opposite M1):
+       py -3 oscillate_motor.py --motor both --m2-invert --stroke-s 0.7 --speed 5.0 --cycles 5 --cycle-delay-ms 1000 --poll-ms 250
 
 
 Command-Line Options
 --------------------
-  --rotations FLOAT   Rotations per stroke (default: 3.0).
-  --cycles INT        Back-and-forth round trips; 0 runs until Ctrl+C
-                      (default: 1).
-  --speed FLOAT       Speed magnitude in electrical Hz (default: 5.0).
-  --motor {M1,M2}     Motor channel on CPU1 (default: M1). Do not use M2 for
-                      the moved M1 assembly unless --moved-m2 is also set.
-  --moved-m2          Use build/ti-ram-m2-moved and target M2.
-  --directory PATH    Override the RAM build directory.
-  --staged            Connect to an already-staged Boot RAM session instead of
-                      starting/stopping the TI debug server automatically.
-  --port INT          Base DSS server port, 1024..65534 (default from
-                      settings.json, normally 4444; CPU2 uses port + 1).
-  --ccs-root PATH     CCS root directory (default from settings.json).
-  --poll-ms FLOAT     Extra encoder poll delay in ms (default: 0.0, polling at
-                      max JTAG speed). Must satisfy: speed * (poll_ms / 1000)
-                      <= 0.25 rev/poll to avoid 15-bit encoder wrap aliasing.
-  --dwell-ms FLOAT    Optional pause at 0 Hz at each reversal in ms
-                      (default: 0.0).
-  --timeout FLOAT     Per-leg timeout in seconds before aborting
-                      (default: max(15.0, 2 * rotations / speed + 5.0)).
-  --dry-run           Verify RAM images and print the run configuration only.
+  --rotations FLOAT       Rotations per stroke in encoder mode, or computes
+                          stroke_s = rotations / speed with --timed (default: 3.0).
+  --cycles INT            Back-and-forth round trips; 0 runs until Ctrl+C
+                          (default: 1).
+  --speed FLOAT           Speed magnitude in electrical Hz (default: 5.0).
+  --timed                 Use time-based strokes instead of JTAG encoder
+                          unwrapping (avoids half-turn wrap aliasing at 5+ Hz).
+  --stroke-s FLOAT        Seconds per leg in each direction (implies --timed).
+  --motor {M1,M2,both}    Motor channel(s) on CPU1 (default: M1; M2 with
+                          --moved-m2). "both" drives M1 and M2 simultaneously
+                          and requires --timed or --stroke-s (keep supply
+                          current headroom for both 0.3 A axes).
+  --m2-invert             Flip M2 velocity polarity opposite M1 (for mirrored
+                          motors; requires M2 to be selected).
+  --moved-m2              Use build/ti-ram-m2-moved and target M2.
+  --directory PATH        Override the RAM build directory.
+  --staged                Connect to an already-staged Boot RAM session instead
+                          of starting/reusing the managed server.
+  --keep-server           Keep the TI DSS server running after exit so later
+                          runs reattach in ~1-2 seconds. Even Ctrl+C leaves the
+                          persistent server alive once the motor stops cleanly.
+  --stop-server           Shut down any persistent TI DSS server started by
+                          oscillate_motor.py for --port and exit.
+  --clear-faults          Clear recoverable latched faults before starting
+                          (works when spi_framing_fault=0; refuses spi_framing_fault=1).
+  --port INT              Base DSS server port, 1024..65534 (default from
+                          settings.json, normally 4444; CPU2 uses port + 1).
+  --ccs-root PATH         CCS installation root (default from settings.json).
+  --poll-ms FLOAT         In encoder mode, extra delay between encNow reads
+                          (must satisfy speed * (poll_ms / 1000) <= 0.25).
+                          In --timed / --stroke-s mode, fault-check interval in
+                          ms (default: 50 ms; e.g. 250 reduces JTAG bus traffic).
+  --dwell-ms FLOAT        Pause at 0 Hz at each mid-cycle turnaround in ms
+                          (default: 0.0).
+  --cycle-delay-ms FLOAT  Pause at 0 Hz between completed cycles in ms
+                          (default: same as --dwell-ms).
+  --timeout FLOAT         Per-leg timeout in seconds in encoder mode before
+                          aborting (default: max(15.0, 2 * rotations / speed + 5.0)).
+  --dry-run               Verify RAM images and print the run configuration only.
+
+
+Persistent Server & Connection Lifecycle
+----------------------------------------
+1. Booting a persistent session (--keep-server):
+   - Stores runtime state and Eclipse workspace cache in %TEMP%\orca-ti-dss-<hash>
+     per project path and --port, so Eclipse OSGi metadata is reused across boots.
+   - The first cold boot starts the TI DSS server (~20-45 s), uploads RAM in
+     4 KB chunks, and performs drive initialization/calibration once (~15-25 s).
+   - On exit (including Ctrl+C once the motor stops cleanly), Python closes its
+     sockets. TI TestServer automatically halts CPU1 and CPU2 while keeping RAM
+     contents, symbols, and the DSS listeners alive.
+2. Reattaching on subsequent runs (automatic warm resume):
+   - Running oscillate_motor.py again (with or without --keep-server) detects
+     the listening DSS server on --port / --port+1, verifies the RAM images,
+     confirms both cores remain initialized, resumes CPU2 and CPU1, checks
+     advancing ISR counters, and begins motion in ~1-2 seconds.
+   - If the board was power-cycled while the DSS server stayed running, Python
+     automatically detects the reset and re-stages/re-initializes using the
+     already-running DSS server (skipping the 20-45 s DSS server startup).
+   - Running without --keep-server when a persistent server is ALREADY active
+     does NOT stop that existing persistent server on exit.
+3. Shutting down a persistent connection:
+   - Run: py -3 oscillate_motor.py --stop-server
+   - Pass --port PORT if you started the persistent server on a non-default port.
+   - Note: If you started the server via motor_control.bat ("2 - Boot RAM"),
+     stop it from motor_control.bat ("4 - Stop the server" or "Q").
+   - Always run --stop-server before disconnecting the XDS110 or closing out a
+     bench session, and before launching motor_control.bat on the same port.
+   - If a JTAG communication error (-1135 / 0x200000) occurs mid-run, switch
+     off motor supply power immediately, run --stop-server, power-cycle the
+     board, and then start fresh.
 
 
 What Happens During a Run
 -------------------------
-1. Launches the TI DSS server (unless --staged or ti-motor> prompt is used),
-   verifies and stages CPU1/CPU2 RAM images, and completes drive init.
-2. Locks encoder direction automatically during the first 1,024 counts of
-   travel (or target_counts // 4 for short moves). If a fault occurs in
-   faultMtrNow or faultMtrUse, the motor runs opposite the locked direction on
-   the first stroke, a single poll jumps > 0.45 turns, or a leg times out, the
-   run aborts and stops. Reversal overshoot past 0 on subsequent cycles is
-   tracked cleanly without cumulative drift.
-3. On completion or Ctrl+C, commands motor stop, restores startup settings,
-   and shuts down the DSS server. Temporary server logs are removed on a clean
-   run and preserved in %TEMP%\orca-oscillate-* if an error occurs.
+1. Launches or reattaches to the TI DSS server, verifies CPU1/CPU2 RAM images,
+   and ensures both cores are initialized and idle.
+2. In encoder mode (without --timed / --stroke-s), locks encoder direction
+   during the first 1,024 counts of travel (or target_counts // 4 for short
+   moves) and flips speedRef_Hz when encNow reaches target_counts and 0.
+3. In timed mode (--timed or --stroke-s), runs +speed for stroke_s seconds,
+   optionally pauses at 0 Hz (--dwell-ms), reverses to -speed for stroke_s
+   seconds, and optionally pauses between cycles (--cycle-delay-ms) while
+   checking faultMtrNow and faultMtrUse at the --poll-ms interval.
+4. On completion or Ctrl+C, commands motor stop and restores startup settings.
+   Server logs remain in %TEMP%\orca-ti-dss-<hash> for diagnosis if needed.
 
 
 Troubleshooting
 ---------------
-- "Port 4444 or 4445 is already in use": Close motor_control.bat (or run
-  option 4 - Stop the server). If you already ran Boot RAM in motor_control.bat
-  and want to run the standalone script, pass --staged instead.
-- "moved opposite the locked encoder polarity": Check encoder wiring or lower
-  --speed if initial startup kick exceeded 1,024 counts before reversing.
+- "Port 4444 or 4445 is already in use": Another server (such as motor_control.bat
+  or a previous persistent session) is listening on those ports. Run
+  "py -3 oscillate_motor.py --stop-server" (or Option 4 in motor_control.bat),
+  or pass --staged if motor_control.bat just ran Boot RAM.
+- "moved opposite the locked encoder polarity": Check encoder wiring or use
+  --stroke-s / --timed if initial startup kick or speed overshoot triggers an
+  early polarity abort.
 - "encoder step ... is too close to the half-turn wrap limit": The motor spun
-  faster than JTAG polling could safely track (< 0.45 rev/poll). Lower --speed
-  (or ensure --poll-ms is 0).
-- Fault 0x1000: Encoder SPI feedback was lost; inspect encoder wiring and
-  power-cycle / re-boot RAM before retrying.
-
+  faster than JTAG polling could safely track (< 0.45 rev/poll). Use
+  --stroke-s / --timed (recommended at 4.0-5.0 Hz), or lower --speed.
+- JTAG -1135 / 0x200000 mid-run: Debug link dropped under PWM switching noise.
+  Switch off motor supply power, run --stop-server, route the XDS110 cable
+  away from motor phase wires, power-cycle the board, and use --poll-ms 250
+  in timed mode to reduce JTAG traffic.
+- Fault 0x1000: Encoder SPI feedback was lost. Check the printed counters:
+  - If spi_framing_fault=0 and consecutive_rejected_frames=0 (a brief CRC burst
+    such as feedback_lost_while_running=1, crc_errors=40), inspect the M1
+    encoder connector/wiring for vibration or EMI, then retry with --clear-faults
+    without needing to reboot.
+  - If spi_framing_fault=1, run --stop-server and power-cycle the board to reset
+    the shared M1/M2 SPI bus before retrying.

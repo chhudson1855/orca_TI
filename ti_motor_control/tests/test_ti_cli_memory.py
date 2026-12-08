@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import itertools
 import json
 import math
 import os
@@ -236,6 +237,17 @@ class TiMotorTests(unittest.TestCase):
             cli.run_console(self.motor)
         self.assertIn("Waiting", output.getvalue())
         self.assertIn('"completed_cycles": 1', output.getvalue())
+        self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 0)
+
+    def test_cli_dispatches_timed_oscillate_with_cycle_delay(self):
+        clock = itertools.count(0.0, 0.5)
+        with patch("ti_motor.oscillate.time.sleep"), \
+                patch("ti_motor.oscillate.time.monotonic", side_effect=lambda: next(clock)), \
+                patch("builtins.input", side_effect=["oscillate 1 2 5.0 1000 0.5", "exit"]), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.run_console(self.motor)
+        self.assertIn('"mode": "timed"', output.getvalue())
+        self.assertIn('"completed_cycles": 2', output.getvalue())
         self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 0)
 
     def test_cli_dispatches_parameters_and_legacy_commands(self):
